@@ -37,6 +37,14 @@ MIR To Stake Credentials
 
 ------------
 
+.. doxygenfunction:: cardano_mir_to_stake_creds_cert_insert_delta
+
+------------
+
+.. doxygenfunction:: cardano_mir_to_stake_creds_cert_get_delta_at
+
+------------
+
 .. doxygenfunction:: cardano_mir_to_stake_creds_cert_get_key_at
 
 ------------
