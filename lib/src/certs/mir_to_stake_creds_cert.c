@@ -604,7 +604,12 @@ cardano_mir_to_stake_creds_cert_insert_delta(
     return CARDANO_ERROR_INTEGER_OVERFLOW;
   }
 
-  return insert_delta_argument(cert, credential, negative ? (value - 1U) : value, negative);
+  if (negative)
+  {
+    return insert_delta_argument(cert, credential, value - 1U, true);
+  }
+
+  return insert_delta_argument(cert, credential, value, false);
 }
 
 cardano_error_t
