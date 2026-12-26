@@ -60,7 +60,7 @@ _cardano_pointer_address_variable_length_encode(uint64_t value, byte_t* buffer, 
     }
 
     remaining               >>= 7U;
-    tmp_buffer[output_size]   = ((uint8_t)(remaining & 127U)) | 128U;
+    tmp_buffer[output_size] = ((uint8_t)(remaining & 127U)) | 128U;
 
     ++output_size;
   }
@@ -152,7 +152,7 @@ _cardano_unpack_pointer_address(const byte_t* data, const size_t size, cardano_p
   }
 
   total_bytes += bytes_read;
-  bytes_read   = 0;
+  bytes_read  = 0;
 
   const cardano_error_t tx_index_result = _cardano_pointer_address_variable_length_decode(&data[total_bytes], total_bytes, size, &bytes_read, &stake_pointer.tx_index);
 
@@ -164,7 +164,7 @@ _cardano_unpack_pointer_address(const byte_t* data, const size_t size, cardano_p
   }
 
   total_bytes += bytes_read;
-  bytes_read   = 0;
+  bytes_read  = 0;
 
   const cardano_error_t cert_index_result = _cardano_pointer_address_variable_length_decode(&data[total_bytes], total_bytes, size, &bytes_read, &stake_pointer.cert_index);
 
