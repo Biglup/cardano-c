@@ -60,8 +60,6 @@ extern "C" {
  *
  * \note
  * - This function only supports the **English BIP-39 wordlist**.
- * - On CARDANO_ERROR_INVALID_CHECKSUM, the decoded entropy bytes are erased and
- *   *entropy_size is zero. Bytes beyond the decoded entropy length are untouched.
  * - The function does not allocate memory for the words; it simply assigns pointers
  *   to statically allocated strings from the preloaded English wordlist.
  * - The caller must not free the pointers in the `words` array as they point to
