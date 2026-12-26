@@ -173,6 +173,8 @@ cardano_transaction_output_from_cbor(cardano_cbor_reader_t* reader, cardano_tran
       return read_map_result;
     }
 
+    uint8_t seen_fields = 0U;
+
     while (state != CARDANO_CBOR_READER_STATE_END_MAP)
     {
       peek_result = cardano_cbor_reader_peek_state(reader, &state);
@@ -207,6 +209,21 @@ cardano_transaction_output_from_cbor(cardano_cbor_reader_t* reader, cardano_tran
 
         *transaction_output = NULL;
         return read_key_result;
+      }
+
+      if (key <= 3U && (seen_fields & (1U << key)) != 0U)
+      {
+        cardano_address_unref(&address);
+        cardano_value_unref(&value);
+        cardano_datum_unref(&datum);
+        cardano_script_unref(&script_ref);
+        *transaction_output = NULL;
+        cardano_cbor_reader_set_last_error(reader, "Duplicate transaction output field");
+        return CARDANO_ERROR_INVALID_CBOR_MAP_KEY;
+      }
+      if (key <= 3U)
+      {
+        seen_fields |= (uint8_t)(1U << key);
       }
 
       switch (key)

@@ -929,7 +929,7 @@ TEST(cardano_transaction_output_to_cbor, canDeserializeMayOutputWithPointerAddre
 
   ASSERT_EQ(cardano_cbor_writer_encode_hex(writer, hex, hex_size), CARDANO_SUCCESS);
 
-  EXPECT_STREQ(hex, "a2005826412813b99a80cfb4024374bd0f502959485aa56e0648564ff805f2e51b8cd9819561bddc6614011a02faf080");
+  EXPECT_STREQ(hex, "a2005826412813b99a80cfb4024374bd0f502959485aa56e0648564ff805f2e51bbcd9819561bddc6614011a02faf080");
 
   cardano_address_t*     address = cardano_transaction_output_get_address(output);
   cardano_address_type_t type;
@@ -1397,11 +1397,29 @@ TEST(cardano_transaction_output_to_cip116_json, canConvertMaryPointerOutput)
 
   // Assert
   EXPECT_EQ(error, CARDANO_SUCCESS);
-  const char* expected = R"({"address":"addr1gy5p8wv6sr8mgqjrwj7s75pft9y94ftwqey9vnlcqhew2xuvmxqe2cdam3npgxncrcd","amount":{"coin":"50000000"}})";
+  const char* expected = R"({"address":"addr1gy5p8wv6sr8mgqjrwj7s75pft9y94ftwqey9vnlcqhew2xaumxqe2cdam3npgv60hqa","amount":{"coin":"50000000"}})";
   EXPECT_STREQ(json_str, expected);
 
   // Cleanup
   cardano_json_writer_unref(&json);
   cardano_transaction_output_unref(&output);
   free(json_str);
+}
+
+TEST(cardano_transaction_output_from_cbor, rejectsDuplicateKnownFields)
+{
+  const std::string fields[] = { "00581d60" + std::string(56, '0'), "0100", "02" + std::string(DATUM_CBOR), "03d8185182014e4d01000033222220051200120011" };
+  for (const auto& duplicate: fields)
+  {
+    for (const bool indefinite: { false, true })
+    {
+      const std::string             encoded = std::string(indefinite ? "bf" : "a5") + std::string(CBOR).substr(2) + duplicate + (indefinite ? "ff" : "");
+      cardano_cbor_reader_t*        reader  = cardano_cbor_reader_from_hex(encoded.c_str(), encoded.size());
+      cardano_transaction_output_t* output  = NULL;
+      EXPECT_EQ(cardano_transaction_output_from_cbor(reader, &output), CARDANO_ERROR_INVALID_CBOR_MAP_KEY);
+      EXPECT_EQ(output, nullptr);
+      cardano_transaction_output_unref(&output);
+      cardano_cbor_reader_unref(&reader);
+    }
+  }
 }

@@ -91,6 +91,10 @@ cardano_bip39_entropy_to_mnemonic_words(
     words[i] = BIP39_WORDLIST_EN[index];
   }
 
+  sodium_memzero(entropy_with_checksum, sizeof(entropy_with_checksum));
+  sodium_memzero(bitstream, sizeof(bitstream));
+  sodium_memzero(hash, sizeof(hash));
+
   return CARDANO_SUCCESS;
 }
 
@@ -140,6 +144,7 @@ cardano_bip39_mnemonic_words_to_entropy(
     }
     if (index == -1)
     {
+      sodium_memzero(bitstream, sizeof(bitstream));
       return CARDANO_ERROR_INVALID_ARGUMENT;
     }
 
@@ -183,8 +188,13 @@ cardano_bip39_mnemonic_words_to_entropy(
     }
   }
 
+  sodium_memzero(bitstream, sizeof(bitstream));
+  sodium_memzero(hash, sizeof(hash));
+
   if (calculated_checksum != extracted_checksum)
   {
+    sodium_memzero(entropy, entropy_bytes);
+    *entropy_size = 0U;
     return CARDANO_ERROR_INVALID_CHECKSUM;
   }
 

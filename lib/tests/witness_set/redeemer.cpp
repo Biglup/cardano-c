@@ -343,55 +343,40 @@ TEST(cardano_redeemer_to_cbor, canSerializeGuardingTag)
   free(hex);
 }
 
-TEST(cardano_redeemer_to_cbor, returnsErrorIfIndexExceedsUint32)
+TEST(cardano_redeemer_set_index, rejectsAboveUint32WithoutMutation)
 {
-  // Arrange
-  cardano_cbor_writer_t* writer   = cardano_cbor_writer_new();
-  cardano_redeemer_t*    redeemer = new_default_redeemer();
-  EXPECT_NE(redeemer, nullptr);
-
-  EXPECT_EQ(cardano_redeemer_set_index(redeemer, 4294967296U), CARDANO_SUCCESS);
-
-  // Act
-  cardano_error_t result = cardano_redeemer_to_cbor(redeemer, writer);
-
-  // Assert
-  ASSERT_EQ(result, CARDANO_ERROR_INVALID_ARGUMENT);
-
-  // Cleanup
+  cardano_redeemer_t* redeemer = new_default_redeemer();
+  ASSERT_NE(redeemer, nullptr);
+  ASSERT_EQ(cardano_redeemer_set_index(redeemer, UINT32_MAX), CARDANO_SUCCESS);
+  EXPECT_EQ(cardano_redeemer_set_index(redeemer, UINT64_C(4294967296)), CARDANO_ERROR_INVALID_ARGUMENT);
+  EXPECT_EQ(cardano_redeemer_get_index(redeemer), UINT32_MAX);
+  cardano_cbor_writer_t* writer = cardano_cbor_writer_new();
+  EXPECT_EQ(cardano_redeemer_to_cbor(redeemer, writer), CARDANO_SUCCESS);
   cardano_redeemer_unref(&redeemer);
   cardano_cbor_writer_unref(&writer);
 }
 
-TEST(cardano_redeemer_to_cbor, canSerializeIndexAboveUint32FromCache)
+TEST(cardano_redeemer_from_cbor, rejectsIndexAboveUint32BeforeCaching)
 {
-  // Arrange
-  cardano_cbor_writer_t* writer   = cardano_cbor_writer_new();
-  cardano_redeemer_t*    redeemer = NULL;
   cardano_cbor_reader_t* reader   = cardano_cbor_reader_from_hex(CBOR_INDEX_ABOVE_UINT32, strlen(CBOR_INDEX_ABOVE_UINT32));
-  cardano_error_t        result   = cardano_redeemer_from_cbor(reader, &redeemer);
-
-  EXPECT_THAT(result, CARDANO_SUCCESS);
-  EXPECT_EQ(cardano_redeemer_get_index(redeemer), 4294967296U);
-
-  // Act
-  result = cardano_redeemer_to_cbor(redeemer, writer);
-
-  // Assert
-  ASSERT_EQ(result, CARDANO_SUCCESS);
-
-  size_t hex_size = cardano_cbor_writer_get_hex_size(writer);
-  char*  hex      = (char*)malloc(hex_size);
-
-  ASSERT_EQ(cardano_cbor_writer_encode_hex(writer, hex, hex_size), CARDANO_SUCCESS);
-
-  EXPECT_STREQ(hex, CBOR_INDEX_ABOVE_UINT32);
-
-  // Cleanup
+  cardano_redeemer_t*    redeemer = NULL;
+  EXPECT_NE(cardano_redeemer_from_cbor(reader, &redeemer), CARDANO_SUCCESS);
+  EXPECT_EQ(redeemer, nullptr);
   cardano_redeemer_unref(&redeemer);
-  cardano_cbor_writer_unref(&writer);
   cardano_cbor_reader_unref(&reader);
-  free(hex);
+}
+
+TEST(cardano_redeemer_new, rejectsIndexAboveUint32)
+{
+  cardano_redeemer_t*    source = new_default_redeemer();
+  cardano_plutus_data_t* data   = cardano_redeemer_get_data(source);
+  cardano_ex_units_t*    units  = cardano_redeemer_get_ex_units(source);
+  cardano_redeemer_t*    result = NULL;
+  EXPECT_EQ(cardano_redeemer_new(CARDANO_REDEEMER_TAG_SPEND, UINT64_MAX, data, units, &result), CARDANO_ERROR_INVALID_ARGUMENT);
+  EXPECT_EQ(result, nullptr);
+  cardano_plutus_data_unref(&data);
+  cardano_ex_units_unref(&units);
+  cardano_redeemer_unref(&source);
 }
 
 TEST(cardano_redeemer_to_cbor, returnsErrorIfCertIsNull)

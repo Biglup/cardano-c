@@ -27,6 +27,7 @@
 #include "mir_cert_pot_type.h"
 #include <cardano/cbor/cbor_reader.h>
 #include <cardano/cbor/cbor_writer.h>
+#include <cardano/common/bigint.h>
 #include <cardano/common/credential.h>
 #include <cardano/error.h>
 #include <cardano/export.h>
@@ -318,6 +319,32 @@ CARDANO_EXPORT cardano_error_t cardano_mir_to_stake_creds_cert_insert(
   uint64_t                           amount);
 
 /**
+ * \brief Inserts a signed reward adjustment without retaining the bigint.
+ * \param[in,out] cert Destination certificate.
+ * \param[in] credential Credential retained on success.
+ * \param[in] delta Adjustment in [-2^64, 2^64-1], the CBOR integer domain.
+ * \return CARDANO_SUCCESS, CARDANO_ERROR_INTEGER_OVERFLOW outside that range,
+ * or a pointer/allocation error. The map is unchanged on failure.
+ */
+CARDANO_NODISCARD
+CARDANO_EXPORT cardano_error_t
+cardano_mir_to_stake_creds_cert_insert_delta(cardano_mir_to_stake_creds_cert_t* cert, cardano_credential_t* credential, const cardano_bigint_t* delta);
+
+/**
+ * \brief Copies a signed adjustment at a sorted credential index into a new bigint.
+ * \param[in] cert Source certificate.
+ * \param[in] index Zero-based credential position.
+ * \param[out] delta Owned result; release with cardano_bigint_unref. NULL on failure
+ * when cert and delta are non-null.
+ * \return CARDANO_SUCCESS or a pointer/index/allocation error.
+ * \note The legacy unsigned value getters return CARDANO_ERROR_INTEGER_OVERFLOW
+ * for negative adjustments and leave their result parameters unchanged.
+ */
+CARDANO_NODISCARD
+CARDANO_EXPORT cardano_error_t
+cardano_mir_to_stake_creds_cert_get_delta_at(const cardano_mir_to_stake_creds_cert_t* cert, size_t index, cardano_bigint_t** delta);
+
+/**
  * \brief Retrieves the credential key at a specified index from the Move Instantaneous Reward (MIR) certificate to stake credentials.
  *
  * This function retrieves the credential key at the specified index within the given
@@ -371,7 +398,8 @@ CARDANO_EXPORT cardano_error_t cardano_mir_to_stake_creds_cert_get_key_at(
  * \param[in] index The index of the credential within the certificate whose associated amount is to be retrieved.
  * \param[out] amount A pointer to a uint64_t variable where the retrieved amount will be stored.
  *
- * \return \ref cardano_error_t indicating the outcome of the operation. Returns \ref CARDANO_SUCCESS if the amount was successfully retrieved, or an appropriate error code indicating the failure reason.
+ * \return CARDANO_SUCCESS, or CARDANO_ERROR_INTEGER_OVERFLOW for a negative delta
+ * (output unchanged), or a pointer/index error. Use get_delta_at for signed values.
  *
  * Usage Example:
  * \code{.c}
@@ -407,7 +435,8 @@ CARDANO_EXPORT cardano_error_t cardano_mir_to_stake_creds_cert_get_value_at(
  * \param[out] credential A pointer to a pointer of \ref cardano_credential_t that will be set to point to a newly created reference of the credential. The caller is responsible for managing the lifecycle of this credential reference by calling \ref cardano_credential_unref.
  * \param[out] amount A pointer to a uint64_t where the amount of ADA to be transferred is stored.
  *
- * \return \ref cardano_error_t indicating the success or failure of the operation. Returns \ref CARDANO_SUCCESS if the data was successfully retrieved, or an appropriate error code indicating the reason for failure.
+ * \return CARDANO_SUCCESS, or CARDANO_ERROR_INTEGER_OVERFLOW for a negative delta
+ * (both outputs unchanged), or a pointer/index error. Use get_delta_at for signed values.
  *
  * Usage Example:
  * \code{.c}

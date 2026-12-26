@@ -3340,7 +3340,7 @@ TEST(cardano_redeemer_deep_clone, preservesEncodingAndRollsBackAllocationFailure
     {
       "840000d8799f0102030405ff821821182c",
       "840600d8799f0102030405ff8218371842",
-      "84001b0000000100000000d8799f0102030405ff821821182c",
+      "84001b00000000ffffffffd8799f0102030405ff821821182c",
     },
     cardano_redeemer_from_cbor,
     cardano_redeemer_to_cbor,

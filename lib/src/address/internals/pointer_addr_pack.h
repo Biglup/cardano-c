@@ -33,14 +33,14 @@
 /* DECLARATIONS **************************************************************/
 
 /**
- * \brief Encodes an unsigned 32-bit integer using variable-length encoding.
+ * \brief Encodes an unsigned 64-bit integer using variable-length encoding.
  *
  * This function implements variable-length encoding which optimizes space for smaller values.
  * Each byte in the encoded output holds seven bits of the integer, with the eighth bit (most
  * significant bit) used as a continuation flag. The continuation flag is set (1) to indicate
  * that another byte follows or cleared (0) if it is the last byte of the sequence.
  *
- * \param value         The unsigned 32-bit integer to be encoded.
+ * \param value         The unsigned 64-bit integer to be encoded.
  * \param buffer        A pointer to the buffer where the encoded bytes are to be stored.
  * \param buffer_size   The size of the provided buffer, which must be at least 10 bytes to
  *                      accommodate the maximum possible encoded size.
@@ -49,7 +49,7 @@
  *         (e.g., buffer size is insufficient).
  */
 size_t
-_cardano_pointer_address_variable_length_encode(uint32_t value, byte_t* buffer, size_t buffer_size);
+_cardano_pointer_address_variable_length_encode(uint64_t value, byte_t* buffer, size_t buffer_size);
 
 /**
  * \brief Decodes a value that was encoded using a variable-length encoding scheme.
@@ -60,8 +60,7 @@ _cardano_pointer_address_variable_length_encode(uint32_t value, byte_t* buffer, 
  * The most significant bit of each byte acts as a continuation flag:
  *
  * if set (1), the function continues to read the next byte; if cleared (0), it
- * indicates that this is the last byte of the encoded value. The function assumes the bytes are
- * provided in little-endian order, with the least significant byte first.
+ * indicates that this is the last byte of the encoded value. Groups are ordered most-significant first. Overflow and unterminated inputs fail.
  *
  * \param array Pointer to the byte array containing the encoded data. This pointer must not be NULL.
  * \param size The total size of the input array. This should be at least the number of bytes that
@@ -71,10 +70,11 @@ _cardano_pointer_address_variable_length_encode(uint32_t value, byte_t* buffer, 
  *                   be stored. This parameter cannot be NULL and will be set even if the function
  *                   returns an error, unless the error is due to a NULL pointer.
  *
- * \return Returns the decoded value or -1 if an error occurs.
+ * \param[out] decoded Receives the UInt64 value on success; unchanged on failure.
+ * \return CARDANO_SUCCESS, or CARDANO_ERROR_INVALID_ADDRESS_FORMAT on failure.
  */
-int64_t
-_cardano_pointer_address_variable_length_decode(const byte_t* array, size_t total_bytes, size_t size, size_t* bytes_read);
+cardano_error_t
+_cardano_pointer_address_variable_length_decode(const byte_t* array, size_t total_bytes, size_t size, size_t* bytes_read, uint64_t* decoded);
 
 /**
  * \brief Packs a Cardano pointer address into a byte array.

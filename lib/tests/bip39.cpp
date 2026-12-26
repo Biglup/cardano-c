@@ -289,3 +289,22 @@ TEST(cardano_bip39_mnemonic_words_to_entropy, returnsErrorIfInvalidChecksum)
 
   EXPECT_EQ(cardano_bip39_mnemonic_words_to_entropy(words, 12, entropy, sizeof(entropy), &entropy_len), CARDANO_ERROR_INVALID_CHECKSUM);
 }
+
+TEST(cardano_bip39_mnemonic_words_to_entropy, wipesPartiallyDecodedEntropyOnChecksumFailure)
+{
+  const char* words[12];
+  byte_t      entropy[32];
+  size_t      size = 99U;
+  std::fill_n(words, 12, "zoo");
+  std::fill_n(entropy, 32, 0xa5);
+  EXPECT_EQ(cardano_bip39_mnemonic_words_to_entropy(words, 12, entropy, sizeof(entropy), &size), CARDANO_ERROR_INVALID_CHECKSUM);
+  EXPECT_EQ(size, 0U);
+  for (size_t i = 0; i < 16U; ++i)
+  {
+    EXPECT_EQ(entropy[i], 0U);
+  }
+  for (size_t i = 16; i < sizeof(entropy); ++i)
+  {
+    EXPECT_EQ(entropy[i], 0xa5);
+  }
+}

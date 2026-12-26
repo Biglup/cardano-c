@@ -1,6 +1,13 @@
 Unreleased
 ---------------------
 
+- Preserve the full UInt64 range of pointer-address coordinates; reject overflowing, truncated and trailing variable-length data instead of truncating it.
+- **BREAKING (behavioral)**: Enforce the ledger UInt32 redeemer-index bound at construction, mutation and CBOR decoding, including cached encodings. Previously construction and parsing could accept indices that fresh serialization rejected.
+- Add signed MIR adjustment insertion and retrieval through bigint APIs, covering the complete CBOR integer range [-2^64, 2^64-1]. Parsing, cloning, JSON and serialization preserve negative adjustments. Existing unsigned getters report integer overflow for negative values without changing their outputs. The redeemer and MIR bounds follow cardano-ledger `74fce164907908fae47b23598894f067375a74c4` (`eras/alonzo/impl/cddl/data/alonzo.cddl`).
+- Decode indefinite-length historical auxiliary-data pairs containing metadata and native scripts.
+- **BREAKING (behavioral)**: Reject duplicate transaction-output map fields instead of silently retaining only the last value.
+- Erase temporary BIP39 conversion buffers and erase decoded entropy on checksum failure (reported length becomes zero). Mnemonic conversion remains English-only.
+
 V2.0.0-rc.7
 ---------------------
 

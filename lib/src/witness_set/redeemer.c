@@ -105,6 +105,12 @@ cardano_redeemer_new(
     return CARDANO_ERROR_POINTER_IS_NULL;
   }
 
+  if (index > UINT32_MAX)
+  {
+    *redeemer = NULL;
+    return CARDANO_ERROR_INVALID_ARGUMENT;
+  }
+
   *redeemer = (cardano_redeemer_t*)_cardano_malloc(sizeof(cardano_redeemer_t));
 
   if (*redeemer == NULL)
@@ -193,7 +199,7 @@ cardano_redeemer_from_cbor(cardano_cbor_reader_t* reader, cardano_redeemer_t** r
     reader,
     &index,
     0,
-    UINT64_MAX);
+    UINT32_MAX);
 
   if (read_minor_result != CARDANO_SUCCESS)
   {
@@ -431,6 +437,11 @@ cardano_redeemer_set_index(cardano_redeemer_t* redeemer, uint64_t index)
   if (redeemer == NULL)
   {
     return CARDANO_ERROR_POINTER_IS_NULL;
+  }
+
+  if (index > UINT32_MAX)
+  {
+    return CARDANO_ERROR_INVALID_ARGUMENT;
   }
 
   redeemer->index = index;
