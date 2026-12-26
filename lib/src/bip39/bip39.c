@@ -195,6 +195,7 @@ cardano_bip39_mnemonic_words_to_entropy(
   {
     sodium_memzero(entropy, entropy_bytes);
     *entropy_size = 0U;
+
     return CARDANO_ERROR_INVALID_CHECKSUM;
   }
 

@@ -328,12 +328,15 @@ CARDANO_EXPORT cardano_error_t cardano_mir_to_stake_creds_cert_insert(
  */
 CARDANO_NODISCARD
 CARDANO_EXPORT cardano_error_t
-cardano_mir_to_stake_creds_cert_insert_delta(cardano_mir_to_stake_creds_cert_t* cert, cardano_credential_t* credential, const cardano_bigint_t* delta);
+cardano_mir_to_stake_creds_cert_insert_delta(
+  cardano_mir_to_stake_creds_cert_t* cert,
+  cardano_credential_t*              credential,
+  const cardano_bigint_t*            delta);
 
 /**
- * \brief Copies a signed adjustment at a sorted credential index into a new bigint.
+ * \brief Reads a signed adjustment into an owned bigint.
  * \param[in] cert Source certificate.
- * \param[in] index Zero-based credential position.
+ * \param[in] index Zero-based sorted credential position.
  * \param[out] delta Owned result; release with cardano_bigint_unref. NULL on failure
  * when cert and delta are non-null.
  * \return CARDANO_SUCCESS or a pointer/index/allocation error.
@@ -342,7 +345,10 @@ cardano_mir_to_stake_creds_cert_insert_delta(cardano_mir_to_stake_creds_cert_t* 
  */
 CARDANO_NODISCARD
 CARDANO_EXPORT cardano_error_t
-cardano_mir_to_stake_creds_cert_get_delta_at(const cardano_mir_to_stake_creds_cert_t* cert, size_t index, cardano_bigint_t** delta);
+cardano_mir_to_stake_creds_cert_get_delta_at(
+  const cardano_mir_to_stake_creds_cert_t* cert,
+  size_t                                   index,
+  cardano_bigint_t**                       delta);
 
 /**
  * \brief Retrieves the credential key at a specified index from the Move Instantaneous Reward (MIR) certificate to stake credentials.

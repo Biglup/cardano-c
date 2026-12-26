@@ -78,9 +78,11 @@ _cardano_pointer_address_variable_length_decode(const byte_t* array, size_t tota
 {
   uint64_t value = 0;
   byte_t   byte  = 0;
+
   assert(array != NULL);
   assert(bytes_read != NULL);
   assert(decoded != NULL);
+
   *bytes_read = 0;
 
   if (total_bytes >= size)
@@ -94,17 +96,21 @@ _cardano_pointer_address_variable_length_decode(const byte_t* array, size_t tota
     {
       return CARDANO_ERROR_INVALID_ADDRESS_FORMAT;
     }
+
     byte = array[*bytes_read];
+
     if (value > (UINT64_MAX >> 7U))
     {
       return CARDANO_ERROR_INVALID_ADDRESS_FORMAT;
     }
+
     value = (value << 7U) | (byte & 127U);
     ++(*bytes_read);
   }
   while ((byte & 128U) != 0U);
 
   *decoded = value;
+
   return CARDANO_SUCCESS;
 }
 
@@ -181,9 +187,11 @@ _cardano_unpack_pointer_address(const byte_t* data, const size_t size, cardano_p
   }
 
   total_bytes += bytes_read;
+
   if (total_bytes != size)
   {
     cardano_credential_unref(&payment_credential);
+
     return CARDANO_ERROR_INVALID_ADDRESS_FORMAT;
   }
 
@@ -222,6 +230,7 @@ _cardano_pack_pointer_address(const cardano_address_t* address, byte_t* data, co
   byte_t  buffer[10]    = { 0 };
 
   bytes_written = _cardano_pointer_address_variable_length_encode(address->stake_pointer->slot, buffer, 10);
+
   if (bytes_written == 0U || bytes_written > size - (size_t)total_bytes)
   {
     return -1;
@@ -236,6 +245,7 @@ _cardano_pack_pointer_address(const cardano_address_t* address, byte_t* data, co
   total_bytes += (int64_t)bytes_written;
 
   bytes_written = _cardano_pointer_address_variable_length_encode(address->stake_pointer->tx_index, buffer, 10);
+
   if (bytes_written == 0U || bytes_written > size - (size_t)total_bytes)
   {
     return -1;
@@ -250,6 +260,7 @@ _cardano_pack_pointer_address(const cardano_address_t* address, byte_t* data, co
   total_bytes += (int64_t)bytes_written;
 
   bytes_written = _cardano_pointer_address_variable_length_encode(address->stake_pointer->cert_index, buffer, 10);
+
   if (bytes_written == 0U || bytes_written > size - (size_t)total_bytes)
   {
     return -1;
