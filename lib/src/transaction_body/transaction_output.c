@@ -25,6 +25,7 @@
 #include <cardano/object.h>
 #include <cardano/transaction_body/transaction_output.h>
 
+#include "../address/internals/addr_common.h"
 #include "../allocators.h"
 #include "../cbor/cbor_validation.h"
 #include "../string_safe.h"
@@ -247,7 +248,7 @@ cardano_transaction_output_from_cbor(cardano_cbor_reader_t* reader, cardano_tran
             return read_address_result;
           }
 
-          const cardano_error_t address_from_bytes_result = cardano_address_from_bytes(cardano_buffer_get_data(address_bytes), cardano_buffer_get_size(address_bytes), &address);
+          const cardano_error_t address_from_bytes_result = _cardano_address_from_output_bytes(cardano_buffer_get_data(address_bytes), cardano_buffer_get_size(address_bytes), &address);
 
           cardano_buffer_unref(&address_bytes);
 
@@ -452,7 +453,7 @@ cardano_transaction_output_from_cbor(cardano_cbor_reader_t* reader, cardano_tran
       return read_address_result;
     }
 
-    const cardano_error_t address_from_bytes_result = cardano_address_from_bytes(cardano_buffer_get_data(address_bytes), cardano_buffer_get_size(address_bytes), &address);
+    const cardano_error_t address_from_bytes_result = _cardano_address_from_output_bytes(cardano_buffer_get_data(address_bytes), cardano_buffer_get_size(address_bytes), &address);
 
     cardano_buffer_unref(&address_bytes);
 

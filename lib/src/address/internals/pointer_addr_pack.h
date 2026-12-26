@@ -60,7 +60,8 @@ _cardano_pointer_address_variable_length_encode(uint64_t value, byte_t* buffer, 
  * The most significant bit of each byte acts as a continuation flag:
  *
  * if set (1), the function continues to read the next byte; if cleared (0), it
- * indicates that this is the last byte of the encoded value. Groups are ordered most-significant first. Overflow and unterminated inputs fail.
+ * indicates that this is the last byte of the encoded value. Groups are ordered most-significant first. Unterminated
+ * inputs always fail.
  *
  * \param array Pointer to the byte array containing the encoded data. This pointer must not be NULL.
  * \param size The total size of the input array. This should be at least the number of bytes that
@@ -70,11 +71,13 @@ _cardano_pointer_address_variable_length_encode(uint64_t value, byte_t* buffer, 
  *                   be stored. This parameter cannot be NULL and will be set even if the function
  *                   returns an error, unless the error is due to a NULL pointer.
  *
+ * \param[in] lenient When false, values above UINT64_MAX fail. When true, they wrap modulo 2^64, as the ledger did
+ *            before Babbage.
  * \param[out] decoded Receives the UInt64 value on success; unchanged on failure.
  * \return CARDANO_SUCCESS, or CARDANO_ERROR_INVALID_ADDRESS_FORMAT on failure.
  */
 cardano_error_t
-_cardano_pointer_address_variable_length_decode(const byte_t* array, size_t total_bytes, size_t size, size_t* bytes_read, uint64_t* decoded);
+_cardano_pointer_address_variable_length_decode(const byte_t* array, size_t total_bytes, size_t size, bool lenient, size_t* bytes_read, uint64_t* decoded);
 
 /**
  * \brief Packs a Cardano pointer address into a byte array.
@@ -103,6 +106,8 @@ _cardano_pack_pointer_address(const cardano_address_t* address, byte_t* data, si
  *
  * \param[in] data Pointer to the byte array containing the serialized Cardano pointer address.
  * \param[in] size Size of the byte array in bytes.
+ * \param[in] lenient When true, accepts the overflowing coordinates and trailing bytes that the ledger accepted in
+ *            transaction outputs before Babbage. Coordinates wrap modulo 2^64 and trailing bytes are dropped.
  * \param[out] address Double pointer to where the newly created Cardano pointer address structure will be stored.
  *
  * \return Returns \ref CARDANO_SUCCESS if the unpacking is successful. Returns an error code if
@@ -112,6 +117,6 @@ _cardano_pack_pointer_address(const cardano_address_t* address, byte_t* data, si
  *       This includes deallocating the address structure using the appropriate function when it is no longer needed.
  */
 cardano_error_t
-_cardano_unpack_pointer_address(const byte_t* data, size_t size, cardano_pointer_address_t** address);
+_cardano_unpack_pointer_address(const byte_t* data, size_t size, bool lenient, cardano_pointer_address_t** address);
 
 #endif // BIGLUP_LABS_INCLUDE_CARDANO_pointer_ADDRESS_PACK_H

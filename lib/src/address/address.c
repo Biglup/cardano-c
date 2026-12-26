@@ -37,6 +37,7 @@
 #include "../allocators.h"
 #include "../string_safe.h"
 #include "./internals/addr_common.h"
+#include "./internals/pointer_addr_pack.h"
 
 #include <string.h>
 
@@ -140,6 +141,39 @@ cardano_address_from_bytes(const byte_t* data, const size_t size, cardano_addres
       return CARDANO_ERROR_INVALID_ADDRESS_FORMAT;
     }
   }
+}
+
+cardano_error_t
+_cardano_address_from_output_bytes(const byte_t* data, const size_t size, cardano_address_t** address)
+{
+  if ((data == NULL) || (address == NULL))
+  {
+    return CARDANO_ERROR_POINTER_IS_NULL;
+  }
+
+  if (size == 0U)
+  {
+    return CARDANO_ERROR_INVALID_ADDRESS_FORMAT;
+  }
+
+  const cardano_address_type_t type = (cardano_address_type_t)(data[0] >> 4);
+
+  if ((type != CARDANO_ADDRESS_TYPE_POINTER_KEY) && (type != CARDANO_ADDRESS_TYPE_POINTER_SCRIPT))
+  {
+    return cardano_address_from_bytes(data, size, address);
+  }
+
+  cardano_pointer_address_t* pointer_address = NULL;
+  const cardano_error_t      result          = _cardano_unpack_pointer_address(data, size, true, &pointer_address);
+
+  if (result != CARDANO_SUCCESS)
+  {
+    return result;
+  }
+
+  *address = _cardano_from_pointer_to_address(pointer_address);
+
+  return CARDANO_SUCCESS;
 }
 
 size_t
