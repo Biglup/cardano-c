@@ -97,7 +97,7 @@ CARDANO_EXPORT cardano_error_t cardano_script_evaluation_get_spent(
  * \brief Encodes the result as CBOR, preserving the input program version.
  * \param[in] evaluation Borrowed result.
  * \param[out] cbor Owned buffer on success; NULL on failure.
- * \return CARDANO_SUCCESS, CARDANO_ERROR_ILLEGAL_STATE for a failed script,
+ * \return CARDANO_SUCCESS, CARDANO_ERROR_ILLEGAL_STATE for a non-success outcome,
  * CARDANO_ERROR_INVALID_ARGUMENT for an unencodable value, or a native pointer/allocation error.
  */
 CARDANO_EXPORT cardano_error_t cardano_script_evaluation_to_cbor(const cardano_script_evaluation_t* evaluation, cardano_buffer_t** cbor);

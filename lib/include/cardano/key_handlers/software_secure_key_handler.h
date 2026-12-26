@@ -125,7 +125,7 @@ CARDANO_EXPORT cardano_error_t cardano_software_secure_key_handler_new(
  *
  * \param[in] entropy_bytes BIP39 entropy.
  * \param[in] entropy_bytes_len 16, 20, 24, 28 or 32 bytes.
- * \param[in] derivation_passphrase Verbatim bytes; caller handles normalization. NULL if length is zero.
+ * \param[in] derivation_passphrase Verbatim bytes; caller handles normalization. May be NULL for zero length.
  * \param[in] derivation_passphrase_len Derivation passphrase length; zero is allowed.
  * \param[in] passphrase Storage encryption passphrase.
  * \param[in] passphrase_len Storage passphrase length, 1–128 bytes.
