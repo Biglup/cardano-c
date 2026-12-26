@@ -20,10 +20,14 @@
  */
 
 #include "../../src/allocators.h"
+#include "../../src/uplc/arena/uplc_arena.h"
+#include "../../src/uplc/ast/uplc_program.h"
+#include "../../src/uplc/syntax/text_parser.h"
 #include "../allocators_helpers.h"
 #include "../uplc/cost_model_params_vectors.h"
 #include <cardano/cardano.h>
 #include <gtest/gtest.h>
+#include <string>
 
 namespace
 {
@@ -44,6 +48,63 @@ cardano_error_t
 evaluate(const byte_t* script, size_t size, cardano_cost_model_t* costs, cardano_script_evaluation_t** result, int64_t budget = 1000000000, const cardano_plutus_list_t* args = nullptr)
 {
   return cardano_script_evaluate(script, size, CARDANO_PLUTUS_LANGUAGE_VERSION_V3, 11, costs, args, budget, budget, result);
+}
+
+cardano_buffer_t*
+compile(const std::string& source)
+{
+  cardano_uplc_arena_t*         arena   = nullptr;
+  const cardano_uplc_program_t* program = nullptr;
+  cardano_buffer_t*             cbor    = nullptr;
+  size_t                        offset  = 0U;
+  EXPECT_EQ(cardano_uplc_arena_new(0U, &arena), CARDANO_SUCCESS);
+  EXPECT_EQ(cardano_uplc_parse_program(arena, source.c_str(), source.size(), &program, &offset), CARDANO_SUCCESS);
+  EXPECT_EQ(cardano_uplc_program_to_cbor(program, &cbor), CARDANO_SUCCESS);
+  cardano_uplc_arena_free(&arena);
+  return cbor;
+}
+
+// A value of the given depth whose every level holds the previous one twice.
+std::string
+shared_result(int depth, const std::string& leaf)
+{
+  std::string body = "x" + std::to_string(depth);
+  for (int i = depth; i > 0; --i)
+  {
+    const std::string previous = "x" + std::to_string(i - 1);
+    body                       = "[(lam x" + std::to_string(i) + " " + body + ") (constr 0 " + previous + " " + previous + ")]";
+  }
+  return "(program 1.1.0 [(lam x0 " + body + ") " + leaf + "])";
+}
+
+// Wraps 7 in the given number of constructors, one per recursive call.
+std::string
+nested_result(int depth)
+{
+  return "(program 1.1.0 [[[(lam s [s s]) (lam self (lam n (lam acc (force [[[(force (builtin ifThenElse)) "
+         "[[(builtin equalsInteger) n] (con integer 0)]] (delay acc)] "
+         "(delay [[[self self] [[(builtin subtractInteger) n] (con integer 1)]] (constr 0 acc)])]))))] (con integer " +
+    std::to_string(depth) + ")] (con integer 7)])";
+}
+
+void
+expect_success_with_encoding(const std::string& source, cardano_error_t expected)
+{
+  auto*                        costs  = model();
+  cardano_buffer_t*            script = compile(source);
+  cardano_script_evaluation_t* result = nullptr;
+  ASSERT_EQ(evaluate(cardano_buffer_get_data(script), cardano_buffer_get_size(script), costs, &result, INT64_C(100000000000)), CARDANO_SUCCESS);
+  EXPECT_EQ(cardano_script_evaluation_get_status(result), CARDANO_SCRIPT_EVALUATION_SUCCESS);
+  int64_t cpu = 0, memory = 0;
+  EXPECT_EQ(cardano_script_evaluation_get_spent(result, &cpu, &memory), CARDANO_SUCCESS);
+  EXPECT_GT(cpu, 0);
+  cardano_buffer_t* encoded = nullptr;
+  EXPECT_EQ(cardano_script_evaluation_to_cbor(result, &encoded), expected);
+  EXPECT_EQ(encoded != nullptr, expected == CARDANO_SUCCESS);
+  cardano_buffer_unref(&encoded);
+  cardano_script_evaluation_unref(&result);
+  cardano_buffer_unref(&script);
+  cardano_cost_model_unref(&costs);
 }
 } // namespace
 
@@ -188,5 +249,72 @@ TEST(cardano_script_evaluate, isolatesLargeIntegerArgumentsFromLaterMutation)
   cardano_bigint_unref(&integer);
   cardano_plutus_data_unref(&data);
   cardano_plutus_list_unref(&args);
+  cardano_cost_model_unref(&costs);
+}
+
+TEST(cardano_script_evaluate, reportsSuccessForResultsThatAreTooLargeToEncode)
+{
+  expect_success_with_encoding(shared_result(10, "(con integer 1)"), CARDANO_SUCCESS);
+  expect_success_with_encoding(shared_result(60, "(con integer 1)"), CARDANO_ERROR_INVALID_ARGUMENT);
+}
+
+TEST(cardano_script_evaluate, countsConstantsTowardsTheEncodingLimit)
+{
+  // 2^12 copies are far below the node limit, but not with a 4 KiB constant in each.
+  expect_success_with_encoding(shared_result(12, "(con bytestring #00)"), CARDANO_SUCCESS);
+  expect_success_with_encoding(shared_result(12, "(con bytestring #" + std::string(8192, '0') + ")"), CARDANO_ERROR_INVALID_ARGUMENT);
+
+  // Empty containers have an ex-mem size of zero but still take space.
+  std::string empties = "[]";
+  for (int i = 1; i < 512; ++i)
+  {
+    empties += ", []";
+  }
+  expect_success_with_encoding(shared_result(12, "(con (list (list integer)) [" + empties + "])"), CARDANO_ERROR_INVALID_ARGUMENT);
+}
+
+TEST(cardano_script_evaluate, reportsSuccessForResultsThatAreTooDeepToEncode)
+{
+  expect_success_with_encoding(nested_result(1000), CARDANO_SUCCESS);
+  expect_success_with_encoding(nested_result(5000), CARDANO_ERROR_INVALID_ARGUMENT);
+}
+
+TEST(cardano_script_evaluation_to_cbor, isRepeatableAndRollsBackAllocationFailures)
+{
+  auto*                        costs  = model();
+  cardano_buffer_t*            script = compile(shared_result(3, "(con integer 1)"));
+  cardano_script_evaluation_t* result = nullptr;
+  ASSERT_EQ(evaluate(cardano_buffer_get_data(script), cardano_buffer_get_size(script), costs, &result), CARDANO_SUCCESS);
+
+  cardano_buffer_t* first = nullptr;
+  ASSERT_EQ(cardano_script_evaluation_to_cbor(result, &first), CARDANO_SUCCESS);
+
+  bool succeeded = false;
+  for (int limit = 0; limit < 100 && !succeeded; ++limit)
+  {
+    cardano_buffer_t* again = nullptr;
+    reset_allocators_run_count();
+    set_malloc_limit(limit);
+    cardano_set_allocators(fail_malloc_at_limit, realloc, free);
+    const auto error = cardano_script_evaluation_to_cbor(result, &again);
+    cardano_set_allocators(malloc, realloc, free);
+    reset_limited_malloc();
+    if (error == CARDANO_SUCCESS)
+    {
+      succeeded = true;
+      EXPECT_TRUE(cardano_buffer_equals(first, again));
+    }
+    else
+    {
+      EXPECT_EQ(error, CARDANO_ERROR_MEMORY_ALLOCATION_FAILED);
+      EXPECT_EQ(again, nullptr);
+    }
+    cardano_buffer_unref(&again);
+  }
+  EXPECT_TRUE(succeeded);
+
+  cardano_buffer_unref(&first);
+  cardano_script_evaluation_unref(&result);
+  cardano_buffer_unref(&script);
   cardano_cost_model_unref(&costs);
 }

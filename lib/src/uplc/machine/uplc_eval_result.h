@@ -27,6 +27,7 @@
 #include "../ast/uplc_term.h"
 #include "uplc_budget.h"
 #include "uplc_eval_status.h"
+#include "uplc_value.h"
 #include <cardano/typedefs.h>
 
 /* DECLARATIONS **************************************************************/
@@ -53,6 +54,8 @@ typedef struct cardano_uplc_eval_result_t
     cardano_uplc_budget_t spent;
     /** \brief The discharged result term on success, NULL otherwise. */
     const cardano_uplc_term_t* result;
+    /** \brief The undischarged final value on success, NULL otherwise. Lives in the same arena. */
+    const cardano_uplc_value_t* value;
 } cardano_uplc_eval_result_t;
 
 #ifdef __cplusplus

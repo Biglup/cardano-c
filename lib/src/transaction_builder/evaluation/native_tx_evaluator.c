@@ -1808,19 +1808,19 @@ script_is_closed(const cardano_uplc_program_t* program, const uint64_t protocol_
  * accepted as they are.
  *
  * \param[in] version The language version of the script.
- * \param[in] result The discharged result term of the evaluation.
+ * \param[in] result The final value of the evaluation.
  *
  * \return \c true when the result is accepted, \c false otherwise.
  */
 static bool
-result_is_accepted(const script_version_t version, const cardano_uplc_term_t* result)
+result_is_accepted(const script_version_t version, const cardano_uplc_value_t* result)
 {
   if ((version == PRV_SCRIPT_V1) || (version == PRV_SCRIPT_V2))
   {
     return true;
   }
 
-  return (result->kind == CARDANO_UPLC_TERM_CONSTANT) && (result->as.constant->kind == CARDANO_UPLC_TYPE_UNIT);
+  return (result->kind == CARDANO_UPLC_VALUE_CONSTANT) && (result->as.constant->kind == CARDANO_UPLC_TYPE_UNIT);
 }
 
 /**
@@ -2033,13 +2033,13 @@ eval_redeemer(
 
     if (result == CARDANO_SUCCESS)
     {
-      result = cardano_uplc_int_evaluate_with_costs(arena, applied, &selected.model, selected.semantics, ctx->protocol_major, *remaining, &eval_result);
+      result = cardano_uplc_int_evaluate_to_value(arena, applied, &selected.model, selected.semantics, ctx->protocol_major, *remaining, &eval_result);
     }
   }
 
   if ((result == CARDANO_SUCCESS) && (*out_outcome == PRV_REDEEMER_SUCCEEDED))
   {
-    if ((eval_result.status == CARDANO_UPLC_EVAL_SUCCESS) && result_is_accepted(script.version, eval_result.result))
+    if ((eval_result.status == CARDANO_UPLC_EVAL_SUCCESS) && result_is_accepted(script.version, eval_result.value))
     {
       remaining->cpu -= eval_result.spent.cpu;
       remaining->mem -= eval_result.spent.mem;

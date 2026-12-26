@@ -34,13 +34,14 @@
 /* STRUCTURES ****************************************************************/
 
 /**
- * \brief Owns the VM arena and discharged program.
+ * \brief Owns the VM arena, the program version and the final value.
  */
 struct cardano_script_evaluation_t
 {
     cardano_object_t                   base;
     cardano_uplc_arena_t*              arena;
     cardano_uplc_program_t             program;
+    const cardano_uplc_value_t*        value;
     cardano_script_evaluation_status_t status;
     cardano_uplc_budget_t              spent;
 };
@@ -174,7 +175,7 @@ cardano_script_evaluate(
 
   if (error == CARDANO_SUCCESS)
   {
-    error = cardano_uplc_int_evaluate_with_costs(
+    error = cardano_uplc_int_evaluate_to_value(
       result->arena,
       program,
       &selected.model,
@@ -192,7 +193,8 @@ cardano_script_evaluate(
   }
 
   result->program      = *program;
-  result->program.term = outcome.result;
+  result->program.term = NULL;
+  result->value        = outcome.value;
   result->spent        = outcome.spent;
 
   switch (outcome.status)
@@ -270,7 +272,34 @@ cardano_script_evaluation_to_cbor(const cardano_script_evaluation_t* evaluation,
     return CARDANO_ERROR_ILLEGAL_STATE;
   }
 
-  return cardano_uplc_program_to_cbor(&evaluation->program, cbor);
+  cardano_uplc_arena_t*  arena   = NULL;
+  cardano_uplc_program_t program = evaluation->program;
+  cardano_error_t        error   = cardano_uplc_arena_new(0U, &arena);
+
+  if (error != CARDANO_SUCCESS)
+  {
+    return error;
+  }
+
+  error = cardano_uplc_int_discharge(arena, evaluation->value, &program.term);
+
+  if (error == CARDANO_SUCCESS)
+  {
+    error = cardano_uplc_program_to_cbor(&program, cbor);
+  }
+  else if (error == CARDANO_ERROR_ILLEGAL_STATE)
+  {
+    // The term is too deep or too large. ILLEGAL_STATE is reserved for non-success outcomes.
+    error = CARDANO_ERROR_INVALID_ARGUMENT;
+  }
+  else
+  {
+    // Any other error is returned as is.
+  }
+
+  cardano_uplc_arena_free(&arena);
+
+  return error;
 }
 
 void

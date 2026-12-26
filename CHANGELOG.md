@@ -14,6 +14,7 @@ Unreleased
 - Erase temporary BIP39 conversion buffers and erase decoded entropy on checksum failure (reported length becomes zero). Mnemonic conversion remains English-only.
 - Add a public standalone Plutus evaluation API with explicit language, protocol version, cost model, data arguments and budgets. Owned immutable results distinguish host errors from script outcomes and support spent-unit inspection and fallible CBOR encoding without exposing VM arenas.
 - Add `cardano_software_secure_key_handler_new_with_bip39_passphrase` with separate derivation and storage passwords. It encrypts the derived BIP32 root in a version-2 envelope; old library versions reject this new format. Existing version-1 entropy-backed wallets remain readable and byte-compatible. Mnemonic conversion remains English-only.
+- Stop expanding script results during transaction evaluation. A small script could return a shared value whose expansion needed unbounded memory, and results nested deeper than 4096 levels failed as host errors. Expansion for encoding is now limited in depth and size.
 
 V2.0.0-rc.7
 ---------------------

@@ -28,6 +28,7 @@
 #include "../builtins/uplc_builtin_semantics.h"
 #include "../cost/uplc_builtin_costs.h"
 #include "../cost/uplc_cost_model.h"
+#include "../cost/uplc_ex_mem.h"
 #include "../cost/uplc_machine_costs.h"
 #include "../cost/uplc_step_accumulator.h"
 
@@ -1379,8 +1380,119 @@ enum
   PRV_DISCHARGE_MAX_DEPTH = 4096
 };
 
+/**
+ * \brief Upper bound on the size of a discharged term.
+ *
+ * A value may be shared any number of times, and discharging copies it at every
+ * occurrence, so the term can be exponentially larger than the value. The budget
+ * does not pay for this work, so it is capped here. Each term node counts one
+ * unit and each constant counts its size in 8-byte words. Past this size the
+ * traversal stops with \ref CARDANO_ERROR_ILLEGAL_STATE.
+ */
+enum
+{
+  PRV_DISCHARGE_MAX_SIZE = 1048576
+};
+
+/**
+ * \brief The state shared by one discharge traversal.
+ */
+typedef struct discharge_context_t
+{
+    cardano_uplc_arena_t* arena;
+    size_t                remaining;
+} discharge_context_t;
+
+/**
+ * \brief Charges a discharged item against the size allowance.
+ *
+ * \param[in,out] context The discharge state.
+ * \param[in] size The size of the item.
+ *
+ * \return \c true when the item fits, \c false when the allowance is exhausted.
+ */
+static bool
+charge_discharge(discharge_context_t* context, const size_t size)
+{
+  if (size > context->remaining)
+  {
+    return false;
+  }
+
+  context->remaining -= size;
+
+  return true;
+}
+
+/**
+ * \brief Charges a constant and everything nested in it against the size allowance.
+ *
+ * The ex-mem size is not used for containers because it counts empty containers
+ * as zero. The walk stops as soon as the allowance is exhausted.
+ *
+ * \param[in,out] context The discharge state.
+ * \param[in] constant The constant to charge.
+ *
+ * \return \c true when the constant fits, \c false when the allowance is exhausted.
+ */
+static bool
+charge_constant(discharge_context_t* context, const cardano_uplc_constant_t* constant)
+{
+  bool fits = charge_discharge(context, (size_t)1);
+
+  if (constant == NULL)
+  {
+    return fits;
+  }
+
+  switch (constant->kind)
+  {
+    case CARDANO_UPLC_TYPE_LIST:
+    case CARDANO_UPLC_TYPE_ARRAY:
+    case CARDANO_UPLC_TYPE_VALUE:
+    {
+      size_t i = (size_t)0;
+
+      for (i = (size_t)0; fits && (i < constant->as.list.count); ++i)
+      {
+        // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
+        fits = charge_constant(context, constant->as.list.items[i]);
+      }
+
+      break;
+    }
+    case CARDANO_UPLC_TYPE_PAIR:
+    {
+      if (fits)
+      {
+        // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
+        fits = charge_constant(context, constant->as.pair.fst);
+      }
+
+      if (fits)
+      {
+        // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
+        fits = charge_constant(context, constant->as.pair.snd);
+      }
+
+      break;
+    }
+    default:
+    {
+      if (fits)
+      {
+        fits = charge_discharge(context, (size_t)cardano_uplc_constant_ex_mem(constant, true));
+      }
+
+      break;
+    }
+  }
+
+  return fits;
+}
+
 static cardano_error_t
-discharge_value(cardano_uplc_arena_t* arena, size_t depth, const cardano_uplc_value_t* value, const cardano_uplc_term_t** out);
+discharge_value(discharge_context_t* context, size_t depth, const cardano_uplc_value_t* value, const cardano_uplc_term_t** out);
 
 /**
  * \brief Re-discharges a body term, substituting environment values for the free
@@ -1390,7 +1502,7 @@ discharge_value(cardano_uplc_arena_t* arena, size_t depth, const cardano_uplc_va
  * variable bound by one of those binders is left as-is; a deeper variable is
  * resolved in \p env and the bound value is discharged in its place.
  *
- * \param[in] arena The arena the rebuilt term is allocated in.
+ * \param[in,out] context The arena of the rebuilt term and the remaining size allowance.
  * \param[in] depth The current discharge nesting depth.
  * \param[in] lam_cnt The number of binders entered since the discharge root.
  * \param[in] env The environment the closure captured.
@@ -1400,11 +1512,11 @@ discharge_value(cardano_uplc_arena_t* arena, size_t depth, const cardano_uplc_va
  * \return \ref CARDANO_SUCCESS on success,
  *         \ref CARDANO_ERROR_MEMORY_ALLOCATION_FAILED if the arena cannot serve a
  *         node, or \ref CARDANO_ERROR_ILLEGAL_STATE past
- *         \ref PRV_DISCHARGE_MAX_DEPTH.
+ *         \ref PRV_DISCHARGE_MAX_DEPTH or \ref PRV_DISCHARGE_MAX_SIZE.
  */
 static cardano_error_t
 with_env(
-  cardano_uplc_arena_t*       arena,
+  discharge_context_t*        context,
   size_t                      depth,
   uint64_t                    lam_cnt,
   const cardano_uplc_env_t*   env,
@@ -1413,7 +1525,7 @@ with_env(
 {
   cardano_error_t error = CARDANO_SUCCESS;
 
-  if (depth > (size_t)PRV_DISCHARGE_MAX_DEPTH)
+  if ((depth > (size_t)PRV_DISCHARGE_MAX_DEPTH) || !charge_discharge(context, (size_t)1))
   {
     return CARDANO_ERROR_ILLEGAL_STATE;
   }
@@ -1434,7 +1546,7 @@ with_env(
         if (cardano_uplc_env_lookup(env, term->as.var_index - lam_cnt, &bound) == CARDANO_SUCCESS)
         {
           // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
-          return discharge_value(arena, depth + (size_t)1, bound, out);
+          return discharge_value(context, depth + (size_t)1, bound, out);
         }
 
         *out = term;
@@ -1450,14 +1562,14 @@ with_env(
       cardano_uplc_term_t*       result = NULL;
 
       // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
-      error = with_env(arena, depth + (size_t)1, lam_cnt + (uint64_t)1, env, term->as.unary, &body);
+      error = with_env(context, depth + (size_t)1, lam_cnt + (uint64_t)1, env, term->as.unary, &body);
 
       if (error != CARDANO_SUCCESS)
       {
         return error;
       }
 
-      error = cardano_uplc_term_new_lambda(arena, body, &result);
+      error = cardano_uplc_term_new_lambda(context->arena, body, &result);
 
       if (error != CARDANO_SUCCESS)
       {
@@ -1475,14 +1587,14 @@ with_env(
       cardano_uplc_term_t*       result = NULL;
 
       // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
-      error = with_env(arena, depth + (size_t)1, lam_cnt, env, term->as.unary, &body);
+      error = with_env(context, depth + (size_t)1, lam_cnt, env, term->as.unary, &body);
 
       if (error != CARDANO_SUCCESS)
       {
         return error;
       }
 
-      error = cardano_uplc_term_new_delay(arena, body, &result);
+      error = cardano_uplc_term_new_delay(context->arena, body, &result);
 
       if (error != CARDANO_SUCCESS)
       {
@@ -1500,14 +1612,14 @@ with_env(
       cardano_uplc_term_t*       result = NULL;
 
       // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
-      error = with_env(arena, depth + (size_t)1, lam_cnt, env, term->as.unary, &body);
+      error = with_env(context, depth + (size_t)1, lam_cnt, env, term->as.unary, &body);
 
       if (error != CARDANO_SUCCESS)
       {
         return error;
       }
 
-      error = cardano_uplc_term_new_force(arena, body, &result);
+      error = cardano_uplc_term_new_force(context->arena, body, &result);
 
       if (error != CARDANO_SUCCESS)
       {
@@ -1526,7 +1638,7 @@ with_env(
       cardano_uplc_term_t*       result   = NULL;
 
       // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
-      error = with_env(arena, depth + (size_t)1, lam_cnt, env, term->as.apply.function, &function);
+      error = with_env(context, depth + (size_t)1, lam_cnt, env, term->as.apply.function, &function);
 
       if (error != CARDANO_SUCCESS)
       {
@@ -1534,14 +1646,14 @@ with_env(
       }
 
       // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
-      error = with_env(arena, depth + (size_t)1, lam_cnt, env, term->as.apply.argument, &argument);
+      error = with_env(context, depth + (size_t)1, lam_cnt, env, term->as.apply.argument, &argument);
 
       if (error != CARDANO_SUCCESS)
       {
         return error;
       }
 
-      error = cardano_uplc_term_new_apply(arena, function, argument, &result);
+      error = cardano_uplc_term_new_apply(context->arena, function, argument, &result);
 
       if (error != CARDANO_SUCCESS)
       {
@@ -1563,7 +1675,7 @@ with_env(
         size_t i;
 
         fields = (const cardano_uplc_term_t**)cardano_uplc_arena_alloc(
-          arena,
+          context->arena,
           sizeof(const cardano_uplc_term_t*) * term->as.constr.field_count,
           0U);
 
@@ -1575,7 +1687,7 @@ with_env(
         for (i = (size_t)0; i < term->as.constr.field_count; ++i)
         {
           // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
-          error = with_env(arena, depth + (size_t)1, lam_cnt, env, term->as.constr.fields[i], &fields[i]);
+          error = with_env(context, depth + (size_t)1, lam_cnt, env, term->as.constr.fields[i], &fields[i]);
 
           if (error != CARDANO_SUCCESS)
           {
@@ -1584,7 +1696,7 @@ with_env(
         }
       }
 
-      error = cardano_uplc_term_new_constr(arena, term->as.constr.tag, fields, term->as.constr.field_count, &result);
+      error = cardano_uplc_term_new_constr(context->arena, term->as.constr.tag, fields, term->as.constr.field_count, &result);
 
       if (error != CARDANO_SUCCESS)
       {
@@ -1603,7 +1715,7 @@ with_env(
       cardano_uplc_term_t*        result    = NULL;
 
       // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
-      error = with_env(arena, depth + (size_t)1, lam_cnt, env, term->as.cases.scrutinee, &scrutinee);
+      error = with_env(context, depth + (size_t)1, lam_cnt, env, term->as.cases.scrutinee, &scrutinee);
 
       if (error != CARDANO_SUCCESS)
       {
@@ -1615,7 +1727,7 @@ with_env(
         size_t i;
 
         branches = (const cardano_uplc_term_t**)cardano_uplc_arena_alloc(
-          arena,
+          context->arena,
           sizeof(const cardano_uplc_term_t*) * term->as.cases.branch_count,
           0U);
 
@@ -1627,7 +1739,7 @@ with_env(
         for (i = (size_t)0; i < term->as.cases.branch_count; ++i)
         {
           // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
-          error = with_env(arena, depth + (size_t)1, lam_cnt, env, term->as.cases.branches[i], &branches[i]);
+          error = with_env(context, depth + (size_t)1, lam_cnt, env, term->as.cases.branches[i], &branches[i]);
 
           if (error != CARDANO_SUCCESS)
           {
@@ -1636,7 +1748,7 @@ with_env(
         }
       }
 
-      error = cardano_uplc_term_new_case(arena, scrutinee, branches, term->as.cases.branch_count, &result);
+      error = cardano_uplc_term_new_case(context->arena, scrutinee, branches, term->as.cases.branch_count, &result);
 
       if (error != CARDANO_SUCCESS)
       {
@@ -1649,6 +1761,17 @@ with_env(
     }
 
     case CARDANO_UPLC_TERM_CONSTANT:
+    {
+      if (!charge_constant(context, term->as.constant))
+      {
+        return CARDANO_ERROR_ILLEGAL_STATE;
+      }
+
+      *out = term;
+
+      return CARDANO_SUCCESS;
+    }
+
     case CARDANO_UPLC_TERM_BUILTIN:
     case CARDANO_UPLC_TERM_ERROR:
     default:
@@ -1666,7 +1789,7 @@ with_env(
  * and re-discharges its captured environment into the body; a builtin rebuilds the
  * builtin applied to its forces and arguments; a constr discharges each field.
  *
- * \param[in] arena The arena the result term is allocated in.
+ * \param[in,out] context The arena of the result term and the remaining size allowance.
  * \param[in] depth The current discharge nesting depth.
  * \param[in] value The value to discharge.
  * \param[out] out On success, the discharged term.
@@ -1674,18 +1797,18 @@ with_env(
  * \return \ref CARDANO_SUCCESS on success,
  *         \ref CARDANO_ERROR_MEMORY_ALLOCATION_FAILED if the arena cannot serve a
  *         node, or \ref CARDANO_ERROR_ILLEGAL_STATE past
- *         \ref PRV_DISCHARGE_MAX_DEPTH.
+ *         \ref PRV_DISCHARGE_MAX_DEPTH or \ref PRV_DISCHARGE_MAX_SIZE.
  */
 static cardano_error_t
 discharge_value(
-  cardano_uplc_arena_t*       arena,
+  discharge_context_t*        context,
   size_t                      depth,
   const cardano_uplc_value_t* value,
   const cardano_uplc_term_t** out)
 {
   cardano_error_t error = CARDANO_SUCCESS;
 
-  if (depth > (size_t)PRV_DISCHARGE_MAX_DEPTH)
+  if ((depth > (size_t)PRV_DISCHARGE_MAX_DEPTH) || !charge_discharge(context, (size_t)1))
   {
     return CARDANO_ERROR_ILLEGAL_STATE;
   }
@@ -1696,7 +1819,12 @@ discharge_value(
     {
       cardano_uplc_term_t* result = NULL;
 
-      error = cardano_uplc_term_new_constant(arena, value->as.constant, &result);
+      if (!charge_constant(context, value->as.constant))
+      {
+        return CARDANO_ERROR_ILLEGAL_STATE;
+      }
+
+      error = cardano_uplc_term_new_constant(context->arena, value->as.constant, &result);
 
       if (error != CARDANO_SUCCESS)
       {
@@ -1712,7 +1840,7 @@ discharge_value(
     {
       cardano_uplc_term_t* delay = NULL;
 
-      error = cardano_uplc_term_new_delay(arena, value->as.delay.body, &delay);
+      error = cardano_uplc_term_new_delay(context->arena, value->as.delay.body, &delay);
 
       if (error != CARDANO_SUCCESS)
       {
@@ -1720,7 +1848,7 @@ discharge_value(
       }
 
       // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
-      return with_env(arena, depth + (size_t)1, (uint64_t)0, value->as.delay.env, delay, out);
+      return with_env(context, depth + (size_t)1, (uint64_t)0, value->as.delay.env, delay, out);
     }
 
     case CARDANO_UPLC_VALUE_LAMBDA:
@@ -1729,14 +1857,14 @@ discharge_value(
       cardano_uplc_term_t*       result          = NULL;
 
       // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
-      error = with_env(arena, depth + (size_t)1, (uint64_t)1, value->as.lambda.env, value->as.lambda.body, &discharged_body);
+      error = with_env(context, depth + (size_t)1, (uint64_t)1, value->as.lambda.env, value->as.lambda.body, &discharged_body);
 
       if (error != CARDANO_SUCCESS)
       {
         return error;
       }
 
-      error = cardano_uplc_term_new_lambda(arena, discharged_body, &result);
+      error = cardano_uplc_term_new_lambda(context->arena, discharged_body, &result);
 
       if (error != CARDANO_SUCCESS)
       {
@@ -1754,7 +1882,7 @@ discharge_value(
       const cardano_uplc_term_t* term         = NULL;
       size_t                     i            = (size_t)0;
 
-      error = cardano_uplc_term_new_builtin(arena, value->as.builtin.func, &builtin_term);
+      error = cardano_uplc_term_new_builtin(context->arena, value->as.builtin.func, &builtin_term);
 
       if (error != CARDANO_SUCCESS)
       {
@@ -1767,7 +1895,7 @@ discharge_value(
       {
         cardano_uplc_term_t* force_term = NULL;
 
-        error = cardano_uplc_term_new_force(arena, term, &force_term);
+        error = cardano_uplc_term_new_force(context->arena, term, &force_term);
 
         if (error != CARDANO_SUCCESS)
         {
@@ -1783,14 +1911,14 @@ discharge_value(
         cardano_uplc_term_t*       apply    = NULL;
 
         // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
-        error = discharge_value(arena, depth + (size_t)1, value->as.builtin.args[i], &arg_term);
+        error = discharge_value(context, depth + (size_t)1, value->as.builtin.args[i], &arg_term);
 
         if (error != CARDANO_SUCCESS)
         {
           return error;
         }
 
-        error = cardano_uplc_term_new_apply(arena, term, arg_term, &apply);
+        error = cardano_uplc_term_new_apply(context->arena, term, arg_term, &apply);
 
         if (error != CARDANO_SUCCESS)
         {
@@ -1815,7 +1943,7 @@ discharge_value(
         size_t i;
 
         fields = (const cardano_uplc_term_t**)cardano_uplc_arena_alloc(
-          arena,
+          context->arena,
           sizeof(const cardano_uplc_term_t*) * value->as.constr.field_count,
           0U);
 
@@ -1827,7 +1955,7 @@ discharge_value(
         for (i = (size_t)0; i < value->as.constr.field_count; ++i)
         {
           // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
-          error = discharge_value(arena, depth + (size_t)1, value->as.constr.fields[i], &fields[i]);
+          error = discharge_value(context, depth + (size_t)1, value->as.constr.fields[i], &fields[i]);
 
           if (error != CARDANO_SUCCESS)
           {
@@ -1836,7 +1964,7 @@ discharge_value(
         }
       }
 
-      error = cardano_uplc_term_new_constr(arena, value->as.constr.tag, fields, value->as.constr.field_count, &result);
+      error = cardano_uplc_term_new_constr(context->arena, value->as.constr.tag, fields, value->as.constr.field_count, &result);
 
       if (error != CARDANO_SUCCESS)
       {
@@ -1994,7 +2122,7 @@ cost_model_for_version(cardano_uplc_machine_version_t version)
 }
 
 cardano_error_t
-cardano_uplc_int_evaluate_with_costs(
+cardano_uplc_int_evaluate_to_value(
   cardano_uplc_arena_t*            arena,
   const cardano_uplc_program_t*    program,
   const cardano_uplc_cost_model_t* cost_model,
@@ -2042,6 +2170,7 @@ cardano_uplc_int_evaluate_with_costs(
     out->status = CARDANO_UPLC_EVAL_OUT_OF_BUDGET;
     out->spent  = cardano_uplc_step_accumulator_spent(&machine.acc);
     out->result = NULL;
+    out->value  = NULL;
 
     return CARDANO_SUCCESS;
   }
@@ -2099,6 +2228,7 @@ cardano_uplc_int_evaluate_with_costs(
       out->status = CARDANO_UPLC_EVAL_OUT_OF_BUDGET;
       out->spent  = cardano_uplc_step_accumulator_spent(&machine.acc);
       out->result = NULL;
+      out->value  = NULL;
 
       return CARDANO_SUCCESS;
     }
@@ -2136,6 +2266,7 @@ cardano_uplc_int_evaluate_with_costs(
     out->status = CARDANO_UPLC_EVAL_OUT_OF_BUDGET;
     out->spent  = cardano_uplc_step_accumulator_spent(&machine.acc);
     out->result = NULL;
+    out->value  = NULL;
 
     return CARDANO_SUCCESS;
   }
@@ -2145,6 +2276,7 @@ cardano_uplc_int_evaluate_with_costs(
     out->status = CARDANO_UPLC_EVAL_UNSUPPORTED_BUILTIN;
     out->spent  = cardano_uplc_step_accumulator_spent(&machine.acc);
     out->result = NULL;
+    out->value  = NULL;
 
     return CARDANO_SUCCESS;
   }
@@ -2154,26 +2286,65 @@ cardano_uplc_int_evaluate_with_costs(
     out->status = CARDANO_UPLC_EVAL_ERROR_TERM;
     out->spent  = cardano_uplc_step_accumulator_spent(&machine.acc);
     out->result = NULL;
+    out->value  = NULL;
 
     return CARDANO_SUCCESS;
   }
 
-  {
-    const cardano_uplc_term_t* result = NULL;
-
-    error = discharge_value(arena, (size_t)0, state.value, &result);
-
-    if (error != CARDANO_SUCCESS)
-    {
-      return error;
-    }
-
-    out->status = CARDANO_UPLC_EVAL_SUCCESS;
-    out->spent  = cardano_uplc_step_accumulator_spent(&machine.acc);
-    out->result = result;
-  }
+  out->status = CARDANO_UPLC_EVAL_SUCCESS;
+  out->spent  = cardano_uplc_step_accumulator_spent(&machine.acc);
+  out->result = NULL;
+  out->value  = state.value;
 
   return CARDANO_SUCCESS;
+}
+
+cardano_error_t
+cardano_uplc_int_discharge(
+  cardano_uplc_arena_t*       arena,
+  const cardano_uplc_value_t* value,
+  const cardano_uplc_term_t** out)
+{
+  if ((arena == NULL) || (value == NULL) || (out == NULL))
+  {
+    return CARDANO_ERROR_POINTER_IS_NULL;
+  }
+
+  discharge_context_t context = { arena, (size_t)PRV_DISCHARGE_MAX_SIZE };
+
+  return discharge_value(&context, (size_t)0, value, out);
+}
+
+cardano_error_t
+cardano_uplc_int_evaluate_with_costs(
+  cardano_uplc_arena_t*            arena,
+  const cardano_uplc_program_t*    program,
+  const cardano_uplc_cost_model_t* cost_model,
+  cardano_uplc_builtin_semantics_t semantics,
+  uint64_t                         protocol_major,
+  cardano_uplc_budget_t            initial_budget,
+  cardano_uplc_eval_result_t*      out)
+{
+  cardano_uplc_eval_result_t outcome;
+
+  if (out == NULL)
+  {
+    return CARDANO_ERROR_POINTER_IS_NULL;
+  }
+
+  cardano_error_t error = cardano_uplc_int_evaluate_to_value(arena, program, cost_model, semantics, protocol_major, initial_budget, &outcome);
+
+  if ((error == CARDANO_SUCCESS) && (outcome.status == CARDANO_UPLC_EVAL_SUCCESS))
+  {
+    error = cardano_uplc_int_discharge(arena, outcome.value, &outcome.result);
+  }
+
+  if (error == CARDANO_SUCCESS)
+  {
+    *out = outcome;
+  }
+
+  return error;
 }
 
 cardano_error_t

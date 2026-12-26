@@ -47,7 +47,8 @@ typedef struct cardano_script_evaluation_t cardano_script_evaluation_t;
  *
  * Uses ledger language/protocol checks and an explicit cost model. The result
  * owns its arena and argument snapshots. Callers supply any script context;
- * successful evaluation does not establish transaction validity.
+ * successful evaluation does not establish transaction validity. For Plutus V3 and V4
+ * the ledger also requires the result to be the unit constant, which is not checked here.
  *
  * \param[in] script_bytes Borrowed CBOR-wrapped flat program.
  * \param[in] script_size Script byte count.
@@ -61,6 +62,7 @@ typedef struct cardano_script_evaluation_t cardano_script_evaluation_t;
  *
  * \return CARDANO_SUCCESS for any script outcome, or a native host error.
  */
+CARDANO_NODISCARD
 CARDANO_EXPORT cardano_error_t cardano_script_evaluate(
   const byte_t*                     script_bytes,
   size_t                            script_size,
@@ -77,6 +79,7 @@ CARDANO_EXPORT cardano_error_t cardano_script_evaluate(
  * \param[in] evaluation Borrowed result.
  * \return Status, or CARDANO_SCRIPT_EVALUATION_ERROR for NULL.
  */
+CARDANO_NODISCARD
 CARDANO_EXPORT cardano_script_evaluation_status_t cardano_script_evaluation_get_status(const cardano_script_evaluation_t* evaluation);
 
 /**
@@ -88,6 +91,7 @@ CARDANO_EXPORT cardano_script_evaluation_status_t cardano_script_evaluation_get_
  * \param[out] memory_units Charged memory units.
  * \return CARDANO_SUCCESS, or CARDANO_ERROR_POINTER_IS_NULL with outputs unchanged.
  */
+CARDANO_NODISCARD
 CARDANO_EXPORT cardano_error_t cardano_script_evaluation_get_spent(
   const cardano_script_evaluation_t* evaluation,
   int64_t*                           cpu_steps,
@@ -95,11 +99,17 @@ CARDANO_EXPORT cardano_error_t cardano_script_evaluation_get_spent(
 
 /**
  * \brief Encodes the result as CBOR, preserving the input program version.
+ *
+ * The result is expanded into a term on each call. A small script can produce a value whose term is
+ * exponentially larger, so the expansion is limited to 4096 levels and about one million nodes.
+ *
  * \param[in] evaluation Borrowed result.
  * \param[out] cbor Owned buffer on success; NULL on failure.
  * \return CARDANO_SUCCESS, CARDANO_ERROR_ILLEGAL_STATE for a non-success outcome,
- * CARDANO_ERROR_INVALID_ARGUMENT for an unencodable value, or a native pointer/allocation error.
+ * CARDANO_ERROR_INVALID_ARGUMENT for an unencodable value or one whose expanded term is too deep or too large,
+ * or a native pointer/allocation error.
  */
+CARDANO_NODISCARD
 CARDANO_EXPORT cardano_error_t cardano_script_evaluation_to_cbor(const cardano_script_evaluation_t* evaluation, cardano_buffer_t** cbor);
 
 /**
@@ -119,6 +129,7 @@ CARDANO_EXPORT void cardano_script_evaluation_unref(cardano_script_evaluation_t*
  * \param[in] evaluation Borrowed result.
  * \return Reference count, or zero for NULL.
  */
+CARDANO_NODISCARD
 CARDANO_EXPORT size_t cardano_script_evaluation_refcount(const cardano_script_evaluation_t* evaluation);
 
 #ifdef __cplusplus
