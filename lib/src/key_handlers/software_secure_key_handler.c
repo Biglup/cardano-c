@@ -1295,7 +1295,7 @@ cardano_software_secure_key_handler_deserialize(
     return result;
   }
 
-  if (version != SW_SECURE_KEY_BINARY_FORMAT_VERSION && version != SW_SECURE_KEY_ROOT_BINARY_FORMAT_VERSION)
+  if ((version != SW_SECURE_KEY_BINARY_FORMAT_VERSION) && (version != SW_SECURE_KEY_ROOT_BINARY_FORMAT_VERSION))
   {
     cardano_buffer_unref(&data);
 
@@ -1318,7 +1318,7 @@ cardano_software_secure_key_handler_deserialize(
     return CARDANO_ERROR_DECODING;
   }
 
-  if (version == SW_SECURE_KEY_ROOT_BINARY_FORMAT_VERSION && type != (uint8_t)CARDANO_SECURE_KEY_HANDLER_TYPE_BIP32)
+  if ((version == SW_SECURE_KEY_ROOT_BINARY_FORMAT_VERSION) && (type != (uint8_t)CARDANO_SECURE_KEY_HANDLER_TYPE_BIP32))
   {
     cardano_buffer_unref(&data);
     return CARDANO_ERROR_DECODING;

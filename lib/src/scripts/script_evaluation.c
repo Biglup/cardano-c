@@ -81,7 +81,7 @@ cardano_script_evaluate(
 
   *evaluation = NULL;
 
-  if (script_bytes == NULL || cost_model == NULL)
+  if ((script_bytes == NULL) || (cost_model == NULL))
   {
     return CARDANO_ERROR_POINTER_IS_NULL;
   }
@@ -144,7 +144,7 @@ cardano_script_evaluate(
       &program);
   }
 
-  for (size_t i = 0U; error == CARDANO_SUCCESS && i < cardano_plutus_list_get_length(parameters); ++i)
+  for (size_t i = 0U; (error == CARDANO_SUCCESS) && (i < cardano_plutus_list_get_length(parameters)); ++i)
   {
     cardano_plutus_data_t* parameter = NULL;
     cardano_plutus_data_t* borrowed  = NULL;
@@ -233,13 +233,13 @@ cardano_script_evaluate(
 cardano_script_evaluation_status_t
 cardano_script_evaluation_get_status(const cardano_script_evaluation_t* evaluation)
 {
-  return evaluation != NULL ? evaluation->status : CARDANO_SCRIPT_EVALUATION_ERROR;
+  return (evaluation != NULL) ? evaluation->status : CARDANO_SCRIPT_EVALUATION_ERROR;
 }
 
 cardano_error_t
 cardano_script_evaluation_get_spent(const cardano_script_evaluation_t* evaluation, int64_t* cpu_steps, int64_t* memory_units)
 {
-  if (evaluation == NULL || cpu_steps == NULL || memory_units == NULL)
+  if ((evaluation == NULL) || (cpu_steps == NULL) || (memory_units == NULL))
   {
     return CARDANO_ERROR_POINTER_IS_NULL;
   }
@@ -276,7 +276,7 @@ cardano_script_evaluation_to_cbor(const cardano_script_evaluation_t* evaluation,
 void
 cardano_script_evaluation_ref(cardano_script_evaluation_t* evaluation)
 {
-  cardano_object_ref((cardano_object_t*)evaluation);
+  cardano_object_ref((evaluation != NULL) ? &evaluation->base : NULL);
 }
 
 void
@@ -284,7 +284,7 @@ cardano_script_evaluation_unref(cardano_script_evaluation_t** evaluation)
 {
   if (evaluation != NULL)
   {
-    cardano_object_t* object = (cardano_object_t*)*evaluation;
+    cardano_object_t* object = (*evaluation != NULL) ? &(*evaluation)->base : NULL;
 
     *evaluation = NULL;
     cardano_object_unref(&object);
@@ -294,5 +294,5 @@ cardano_script_evaluation_unref(cardano_script_evaluation_t** evaluation)
 size_t
 cardano_script_evaluation_refcount(const cardano_script_evaluation_t* evaluation)
 {
-  return cardano_object_refcount((const cardano_object_t*)evaluation);
+  return cardano_object_refcount((evaluation != NULL) ? &evaluation->base : NULL);
 }
