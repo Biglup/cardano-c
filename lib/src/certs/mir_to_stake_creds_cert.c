@@ -460,7 +460,7 @@ cardano_mir_to_stake_creds_cert_to_cip116_json(
     else if (kvp_data->value == UINT64_MAX)
     {
       static const char minimum[] = "-18446744073709551616";
-      memcpy(amount_str, minimum, sizeof(minimum));
+      cardano_safe_memcpy(amount_str, sizeof(amount_str), minimum, sizeof(minimum));
       str_size = sizeof(minimum) - 1U;
     }
     else
