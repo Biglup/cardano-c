@@ -83,9 +83,14 @@ _cardano_pointer_address_variable_length_decode(const byte_t* array, size_t tota
   assert(decoded != NULL);
   *bytes_read = 0;
 
+  if (total_bytes >= size)
+  {
+    return CARDANO_ERROR_INVALID_ADDRESS_FORMAT;
+  }
+
   do
   {
-    if (total_bytes >= size || *bytes_read >= size - total_bytes || *bytes_read >= 10U)
+    if (*bytes_read >= size - total_bytes || *bytes_read >= 10U)
     {
       return CARDANO_ERROR_INVALID_ADDRESS_FORMAT;
     }
