@@ -416,7 +416,10 @@ void _cardano_address_deallocate(void* object);
  *
  * Before Babbage the ledger accepted pointer addresses with overflowing coordinates or trailing bytes in transaction
  * outputs. An output does not carry its era, so those addresses must stay decodable here. Every other address type is
- * decoded as in \ref cardano_address_from_bytes, which stays strict for all of them.
+ * decoded with \ref cardano_address_from_bytes, which already ignores trailing bytes for the types an output can hold.
+ *
+ * Coordinates are returned as decoded. The ledger clamps out-of-range pointers to zero, which the script context
+ * builder does when it encodes them.
  *
  * \param[in] data The address bytes.
  * \param[in] size The number of address bytes.

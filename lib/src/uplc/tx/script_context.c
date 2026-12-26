@@ -570,6 +570,27 @@ some_staking_ptr(const cardano_stake_pointer_t* pointer, cardano_plutus_data_t**
 }
 
 /**
+ * \brief Clamps a stake pointer the way the ledger does before it reaches a script.
+ *
+ * The ledger holds the slot in 32 bits and both indices in 16 bits. When any of
+ * them does not fit, it replaces the whole pointer with zeros (cardano-ledger-core
+ * Credential.hs, \c mkPtrNormalized). The address object keeps the decoded values,
+ * so scripts would otherwise see a pointer the ledger never gives them.
+ *
+ * \param[in,out] pointer The pointer to clamp.
+ */
+static void
+normalize_stake_pointer(cardano_stake_pointer_t* pointer)
+{
+  if ((pointer->slot > UINT32_MAX) || (pointer->tx_index > UINT16_MAX) || (pointer->cert_index > UINT16_MAX))
+  {
+    pointer->slot       = 0U;
+    pointer->tx_index   = 0U;
+    pointer->cert_index = 0U;
+  }
+}
+
+/**
  * \brief Encodes the delegation part of an address as an Option<StakeCredential>.
  *
  * A base address yields Some(StakingHash), a pointer address yields Some(StakingPtr),
@@ -606,6 +627,8 @@ address_stake_part(const cardano_address_t* address, cardano_plutus_data_t** out
 
     if (result == CARDANO_SUCCESS)
     {
+      normalize_stake_pointer(&stake_pointer);
+
       result = some_staking_ptr(&stake_pointer, out);
     }
 
