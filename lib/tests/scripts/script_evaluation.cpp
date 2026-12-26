@@ -1,0 +1,192 @@
+/**
+ * \file script_evaluation.cpp
+ *
+ * \author angel.castillo
+ * \date   Jun 20, 2026
+ *
+ * Copyright 2026 Biglup Labs
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#include "../../src/allocators.h"
+#include "../allocators_helpers.h"
+#include "../uplc/cost_model_params_vectors.h"
+#include <cardano/cardano.h>
+#include <gtest/gtest.h>
+
+namespace
+{
+// Pinned native flat-encoder fixtures: unit, error and identity lambda.
+const byte_t UNIT[]     = { 0x45, 1, 0, 0, 0x49, 0x81 };
+const byte_t ERROR[]    = { 0x44, 1, 0, 0, 0x61 };
+const byte_t IDENTITY[] = { 0x46, 1, 0, 0, 0x20, 1, 1 };
+
+cardano_cost_model_t*
+model()
+{
+  cardano_cost_model_t* result = nullptr;
+  EXPECT_EQ(cardano_cost_model_new(CARDANO_PLUTUS_LANGUAGE_VERSION_V3, V3_DEFAULT_PARAMS, sizeof(V3_DEFAULT_PARAMS) / sizeof(V3_DEFAULT_PARAMS[0]), &result), CARDANO_SUCCESS);
+  return result;
+}
+
+cardano_error_t
+evaluate(const byte_t* script, size_t size, cardano_cost_model_t* costs, cardano_script_evaluation_t** result, int64_t budget = 1000000000, const cardano_plutus_list_t* args = nullptr)
+{
+  return cardano_script_evaluate(script, size, CARDANO_PLUTUS_LANGUAGE_VERSION_V3, 11, costs, args, budget, budget, result);
+}
+} // namespace
+
+TEST(cardano_script_evaluate, ownsResultAndSeparatesScriptOutcomes)
+{
+  auto* costs = model();
+  for (int scenario = 0; scenario < 3; ++scenario)
+  {
+    cardano_script_evaluation_t* result = nullptr;
+    ASSERT_EQ(evaluate(scenario == 1 ? ERROR : UNIT, scenario == 1 ? sizeof(ERROR) : sizeof(UNIT), costs, &result, scenario == 2 ? 0 : 1000000000), CARDANO_SUCCESS);
+    EXPECT_EQ(cardano_script_evaluation_get_status(result), scenario == 0 ? CARDANO_SCRIPT_EVALUATION_SUCCESS : scenario == 1 ? CARDANO_SCRIPT_EVALUATION_ERROR
+                                                                                                                              : CARDANO_SCRIPT_EVALUATION_OUT_OF_BUDGET);
+    int64_t cpu = 0, memory = 0;
+    EXPECT_EQ(cardano_script_evaluation_get_spent(result, &cpu, &memory), CARDANO_SUCCESS);
+    EXPECT_GT(cpu, 0);
+    EXPECT_GT(memory, 0);
+    cardano_buffer_t* encoded = nullptr;
+    EXPECT_EQ(cardano_script_evaluation_to_cbor(result, &encoded), scenario == 0 ? CARDANO_SUCCESS : CARDANO_ERROR_ILLEGAL_STATE);
+    if (scenario == 0)
+    {
+      ASSERT_EQ(cardano_buffer_get_size(encoded), sizeof(UNIT));
+      EXPECT_EQ(memcmp(cardano_buffer_get_data(encoded), UNIT, sizeof(UNIT)), 0);
+    }
+    cardano_script_evaluation_ref(result);
+    EXPECT_EQ(cardano_script_evaluation_refcount(result), 2U);
+    auto* alias = result;
+    cardano_script_evaluation_unref(&result);
+    EXPECT_EQ(result, nullptr);
+    EXPECT_EQ(cardano_script_evaluation_refcount(alias), 1U);
+    cardano_script_evaluation_unref(&alias);
+    cardano_buffer_unref(&encoded);
+  }
+  cardano_cost_model_unref(&costs);
+}
+
+TEST(cardano_script_evaluate, appliesDataAndRetainsItAfterCallerRelease)
+{
+  auto*                  costs = model();
+  cardano_plutus_data_t* data  = nullptr;
+  cardano_plutus_list_t* args  = nullptr;
+  ASSERT_EQ(cardano_plutus_data_new_integer_from_int(42, &data), CARDANO_SUCCESS);
+  ASSERT_EQ(cardano_plutus_list_new(&args), CARDANO_SUCCESS);
+  ASSERT_EQ(cardano_plutus_list_add(args, data), CARDANO_SUCCESS);
+  cardano_script_evaluation_t* result = nullptr;
+  ASSERT_EQ(evaluate(IDENTITY, sizeof(IDENTITY), costs, &result, 1000000000, args), CARDANO_SUCCESS);
+  cardano_plutus_data_unref(&data);
+  cardano_plutus_list_unref(&args);
+  cardano_cost_model_unref(&costs);
+  EXPECT_EQ(cardano_script_evaluation_get_status(result), CARDANO_SCRIPT_EVALUATION_SUCCESS);
+  cardano_buffer_t* encoded = nullptr;
+  ASSERT_EQ(cardano_script_evaluation_to_cbor(result, &encoded), CARDANO_SUCCESS);
+  EXPECT_GT(cardano_buffer_get_size(encoded), 0U);
+  cardano_script_evaluation_unref(&result);
+  // The encoded buffer has independent ownership.
+  EXPECT_NE(cardano_buffer_get_data(encoded), nullptr);
+  cardano_buffer_unref(&encoded);
+}
+
+TEST(cardano_script_evaluate, checksArgumentsEncodingLanguageAndBudget)
+{
+  auto*                        costs  = model();
+  cardano_script_evaluation_t* result = nullptr;
+  EXPECT_EQ(evaluate(nullptr, sizeof(UNIT), costs, &result), CARDANO_ERROR_POINTER_IS_NULL);
+  EXPECT_EQ(evaluate(UNIT, sizeof(UNIT), nullptr, &result), CARDANO_ERROR_POINTER_IS_NULL);
+  EXPECT_EQ(evaluate(UNIT, sizeof(UNIT), costs, nullptr), CARDANO_ERROR_POINTER_IS_NULL);
+  EXPECT_EQ(evaluate(UNIT, sizeof(UNIT), costs, &result, -1), CARDANO_ERROR_INVALID_ARGUMENT);
+  EXPECT_EQ(evaluate(UNIT, sizeof(UNIT) - 1U, costs, &result), CARDANO_ERROR_DECODING);
+  EXPECT_EQ(evaluate(UNIT + 1, sizeof(UNIT) - 1U, costs, &result), CARDANO_ERROR_DECODING);
+  EXPECT_EQ(cardano_script_evaluate(UNIT, sizeof(UNIT), CARDANO_PLUTUS_LANGUAGE_VERSION_V3, 8, costs, nullptr, 1000, 1000, &result), CARDANO_ERROR_DECODING);
+  EXPECT_EQ(cardano_script_evaluate(UNIT, sizeof(UNIT), CARDANO_PLUTUS_LANGUAGE_VERSION_V2, 11, costs, nullptr, 1000, 1000, &result), CARDANO_ERROR_INVALID_ARGUMENT);
+  EXPECT_EQ(result, nullptr);
+  cardano_buffer_t* buffer = nullptr;
+  EXPECT_EQ(cardano_script_evaluation_to_cbor(nullptr, &buffer), CARDANO_ERROR_POINTER_IS_NULL);
+  EXPECT_EQ(cardano_script_evaluation_to_cbor(nullptr, nullptr), CARDANO_ERROR_POINTER_IS_NULL);
+  int64_t cpu = 123, mem = 456;
+  EXPECT_EQ(cardano_script_evaluation_get_spent(nullptr, &cpu, &mem), CARDANO_ERROR_POINTER_IS_NULL);
+  EXPECT_EQ(cpu, 123);
+  EXPECT_EQ(mem, 456);
+  EXPECT_EQ(cardano_script_evaluation_refcount(nullptr), 0U);
+  cardano_script_evaluation_ref(nullptr);
+  cardano_script_evaluation_unref(nullptr);
+  cardano_cost_model_unref(&costs);
+}
+
+TEST(cardano_script_evaluate, rollsBackAllocationFailures)
+{
+  auto*                  costs = model();
+  cardano_plutus_data_t* data  = nullptr;
+  cardano_plutus_list_t* args  = nullptr;
+  ASSERT_EQ(cardano_plutus_data_new_integer_from_int(42, &data), CARDANO_SUCCESS);
+  ASSERT_EQ(cardano_plutus_list_new(&args), CARDANO_SUCCESS);
+  ASSERT_EQ(cardano_plutus_list_add(args, data), CARDANO_SUCCESS);
+  bool succeeded = false;
+  for (int limit = 0; limit < 100 && !succeeded; ++limit)
+  {
+    cardano_script_evaluation_t* result = nullptr;
+    reset_allocators_run_count();
+    set_malloc_limit(limit);
+    cardano_set_allocators(fail_malloc_at_limit, realloc, free);
+    const auto error = evaluate(IDENTITY, sizeof(IDENTITY), costs, &result, 1000000000, args);
+    cardano_set_allocators(malloc, realloc, free);
+    reset_limited_malloc();
+    if (error == CARDANO_SUCCESS)
+    {
+      succeeded = true;
+    }
+    else
+    {
+      EXPECT_EQ(error, CARDANO_ERROR_MEMORY_ALLOCATION_FAILED);
+      EXPECT_EQ(result, nullptr);
+    }
+    cardano_script_evaluation_unref(&result);
+  }
+  EXPECT_TRUE(succeeded);
+  cardano_plutus_data_unref(&data);
+  cardano_plutus_list_unref(&args);
+  cardano_cost_model_unref(&costs);
+}
+
+TEST(cardano_script_evaluate, isolatesLargeIntegerArgumentsFromLaterMutation)
+{
+  auto*                  costs   = model();
+  cardano_bigint_t*      integer = nullptr;
+  cardano_plutus_data_t* data    = nullptr;
+  cardano_plutus_list_t* args    = nullptr;
+  ASSERT_EQ(cardano_bigint_from_unsigned_int(UINT64_MAX, &integer), CARDANO_SUCCESS);
+  ASSERT_EQ(cardano_plutus_data_new_integer(integer, &data), CARDANO_SUCCESS);
+  ASSERT_EQ(cardano_plutus_list_new(&args), CARDANO_SUCCESS);
+  ASSERT_EQ(cardano_plutus_list_add(args, data), CARDANO_SUCCESS);
+  cardano_script_evaluation_t* result = nullptr;
+  ASSERT_EQ(evaluate(IDENTITY, sizeof(IDENTITY), costs, &result, 1000000000, args), CARDANO_SUCCESS);
+  cardano_buffer_t* before = nullptr;
+  cardano_buffer_t* after  = nullptr;
+  ASSERT_EQ(cardano_script_evaluation_to_cbor(result, &before), CARDANO_SUCCESS);
+  cardano_bigint_not(integer, integer);
+  ASSERT_EQ(cardano_script_evaluation_to_cbor(result, &after), CARDANO_SUCCESS);
+  ASSERT_EQ(cardano_buffer_get_size(before), cardano_buffer_get_size(after));
+  EXPECT_EQ(memcmp(cardano_buffer_get_data(before), cardano_buffer_get_data(after), cardano_buffer_get_size(before)), 0);
+  cardano_buffer_unref(&before);
+  cardano_buffer_unref(&after);
+  cardano_script_evaluation_unref(&result);
+  cardano_bigint_unref(&integer);
+  cardano_plutus_data_unref(&data);
+  cardano_plutus_list_unref(&args);
+  cardano_cost_model_unref(&costs);
+}

@@ -192,6 +192,7 @@
 #include <cardano/scripts/plutus_scripts/plutus_v3_script.h>
 #include <cardano/scripts/plutus_scripts/plutus_v4_script.h>
 #include <cardano/scripts/script.h>
+#include <cardano/scripts/script_evaluation.h>
 #include <cardano/scripts/script_language.h>
 #include <cardano/slot_config.h>
 #include <cardano/time.h>

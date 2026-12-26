@@ -117,6 +117,42 @@ CARDANO_EXPORT cardano_error_t cardano_software_secure_key_handler_new(
   cardano_secure_key_handler_t** secure_key_handler);
 
 /**
+ * \brief Creates a BIP32 handler using a separate BIP39 derivation passphrase.
+ *
+ * Derives the root with cardano_bip32_private_key_from_bip39_entropy and encrypts
+ * its 96 bytes using the storage passphrase. The derivation passphrase is never
+ * retained. Decryption callbacks supply only the storage passphrase. Inputs are
+ * borrowed and are not erased; the caller must erase them after use. Temporary
+ * root keys and decrypted key buffers are erased on release.
+ *
+ * Serialization uses envelope version 2, which older library versions reject.
+ * Version 1 entropy-backed handlers remain readable and serialize as version 1.
+ * This factory uses version 2 even with an empty derivation passphrase.
+ * Mnemonic-to-entropy conversion supports English words only. Passphrase bytes
+ * are passed verbatim; callers supply any required UTF-8 normalization.
+ *
+ * \param[in] entropy_bytes BIP39 entropy, borrowed for the call.
+ * \param[in] entropy_bytes_len 16, 20, 24, 28 or 32 bytes.
+ * \param[in] derivation_passphrase Optional derivation password; NULL only if length is zero.
+ * \param[in] derivation_passphrase_len Derivation password byte length; zero is allowed.
+ * \param[in] passphrase Nonempty storage encryption password.
+ * \param[in] passphrase_len Storage password byte length. The callback supports at most 128 bytes.
+ * \param[in] get_passphrase Callback supplying the storage password on each operation.
+ * \param[out] secure_key_handler Owned handler on success; NULL on failure.
+ * \return CARDANO_SUCCESS, a pointer/argument error, or a derivation/encryption/allocation error.
+ */
+CARDANO_NODISCARD
+CARDANO_EXPORT cardano_error_t cardano_software_secure_key_handler_new_with_bip39_passphrase(
+  const byte_t*                  entropy_bytes,
+  size_t                         entropy_bytes_len,
+  const byte_t*                  derivation_passphrase,
+  size_t                         derivation_passphrase_len,
+  const byte_t*                  passphrase,
+  size_t                         passphrase_len,
+  cardano_get_passphrase_func_t  get_passphrase,
+  cardano_secure_key_handler_t** secure_key_handler);
+
+/**
  * \brief Creates a new software secure key handler for an Ed25519 private key.
  *
  * The `cardano_software_secure_key_handler_ed25519_new` function initializes a secure key handler to manage

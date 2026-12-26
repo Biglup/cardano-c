@@ -26,6 +26,7 @@
 #include "../allocators_helpers.h"
 #include "../src/allocators.h"
 
+#include <cardano/crypto/bip32_private_key.h>
 #include <cardano/key_handlers/secure_key_handler_impl.h>
 #include <cardano/key_handlers/software_secure_key_handler.h>
 
@@ -1605,7 +1606,7 @@ TEST(cardano_software_secure_key_handler_deserialize, returnErrorIfInvalidVersio
   // Arrange
   cardano_secure_key_handler_t* key_handler = nullptr;
 
-  const char* INVALID_SER_DATA = "0a0a0a0a02010000005c97db5e09b3a4919ec75ed1126056241a1e5278731c2e0b01bea0a5f42c22db4131e0a4bbe75633677eb0e60e2ecd3520178f85c7e0d4be77a449087fe9674ee52f946b07c1b56d228c496ec0d36dd44212ba8af0f6eed1a82194dd69f479c603";
+  const char* INVALID_SER_DATA = "0a0a0a0a03010000005c97db5e09b3a4919ec75ed1126056241a1e5278731c2e0b01bea0a5f42c22db4131e0a4bbe75633677eb0e60e2ecd3520178f85c7e0d4be77a449087fe9674ee52f946b07c1b56d228c496ec0d36dd44212ba8af0f6eed1a82194dd69f479c603";
 
   cardano_buffer_t* buffer = cardano_buffer_from_hex(INVALID_SER_DATA, strlen(INVALID_SER_DATA));
 
@@ -2496,4 +2497,136 @@ TEST(cardano_software_secure_key_handler_ed25519_sign_sub_transaction, returnsMe
 
   cardano_sub_transaction_unref(&sub_transaction);
   cardano_secure_key_handler_unref(&key_handler);
+}
+
+TEST(cardano_software_secure_key_handler_new_with_bip39_passphrase, derivesSignsAndRoundTripsRootBackedWallet)
+{
+  byte_t entropy[32];
+  from_hex_to_buffer(ENTROPY_BYTES, entropy, sizeof(entropy));
+  const byte_t                  derivation[] = { 'r', 'e', 'c', 'o', 'v', 'e', 'r', 'y', 0, 'x' };
+  cardano_secure_key_handler_t* handler      = nullptr;
+  ASSERT_EQ(cardano_software_secure_key_handler_new_with_bip39_passphrase(entropy, sizeof(entropy), derivation, sizeof(derivation), (const byte_t*)PASSWORD, strlen(PASSWORD), get_passphrase, &handler), CARDANO_SUCCESS);
+  cardano_buffer_t* buffer = nullptr;
+  ASSERT_EQ(cardano_secure_key_handler_serialize(handler, &buffer), CARDANO_SUCCESS);
+  EXPECT_EQ(cardano_buffer_get_data(buffer)[4], 2U);
+  cardano_secure_key_handler_unref(&handler);
+  ASSERT_EQ(cardano_software_secure_key_handler_deserialize(cardano_buffer_get_data(buffer), cardano_buffer_get_size(buffer), get_passphrase, &handler), CARDANO_SUCCESS);
+
+  // Independent low-level derivation must match the handler's account and signatures.
+  cardano_bip32_private_key_t* root      = nullptr;
+  cardano_bip32_private_key_t* account   = nullptr;
+  cardano_bip32_public_key_t*  expected  = nullptr;
+  cardano_bip32_public_key_t*  observed  = nullptr;
+  const uint32_t               indices[] = { cardano_bip32_harden(1852), cardano_bip32_harden(1815), cardano_bip32_harden(0) };
+  ASSERT_EQ(cardano_bip32_private_key_from_bip39_entropy(derivation, sizeof(derivation), entropy, sizeof(entropy), &root), CARDANO_SUCCESS);
+  ASSERT_EQ(cardano_bip32_private_key_derive(root, indices, 3, &account), CARDANO_SUCCESS);
+  ASSERT_EQ(cardano_bip32_private_key_get_public_key(account, &expected), CARDANO_SUCCESS);
+  ASSERT_EQ(cardano_secure_key_handler_bip32_get_extended_account_public_key(handler, { 1852, 1815, 0 }, &observed), CARDANO_SUCCESS);
+  char expected_hex[129] = { 0 }, observed_hex[129] = { 0 };
+  ASSERT_EQ(cardano_bip32_public_key_to_hex(expected, expected_hex, sizeof(expected_hex)), CARDANO_SUCCESS);
+  ASSERT_EQ(cardano_bip32_public_key_to_hex(observed, observed_hex, sizeof(observed_hex)), CARDANO_SUCCESS);
+  EXPECT_STREQ(expected_hex, observed_hex);
+  EXPECT_STRNE(observed_hex, EXTENDED_ACCOUNT_0_PUB_KEY);
+
+  const uint32_t                child_indices[] = { 0, 0 };
+  cardano_bip32_public_key_t*   child           = nullptr;
+  cardano_ed25519_public_key_t* public_key      = nullptr;
+  ASSERT_EQ(cardano_bip32_public_key_derive(expected, child_indices, 2, &child), CARDANO_SUCCESS);
+  ASSERT_EQ(cardano_bip32_public_key_to_ed25519_key(child, &public_key), CARDANO_SUCCESS);
+  char public_hex[65] = { 0 };
+  ASSERT_EQ(cardano_ed25519_public_key_to_hex(public_key, public_hex, sizeof(public_hex)), CARDANO_SUCCESS);
+  const cardano_derivation_path_t path   = { 1852, 1815, 0, 0, 0 };
+  cardano_transaction_t*          tx     = nullptr;
+  cardano_cbor_reader_t*          reader = cardano_cbor_reader_from_hex(TX_CBOR, strlen(TX_CBOR));
+  ASSERT_EQ(cardano_transaction_from_cbor(reader, &tx), CARDANO_SUCCESS);
+  cardano_vkey_witness_set_t* witnesses = nullptr;
+  ASSERT_EQ(cardano_secure_key_handler_bip32_sign_transaction(handler, tx, &path, 1, &witnesses), CARDANO_SUCCESS);
+  cardano_blake2b_hash_t* id = cardano_transaction_get_id(tx);
+  expect_witness_signs(witnesses, 0, public_key, public_hex, id);
+  cardano_blake2b_hash_unref(&id);
+  cardano_vkey_witness_set_unref(&witnesses);
+  auto* sub = new_default_sub_transaction(SUB_TX_CBOR);
+  ASSERT_EQ(cardano_secure_key_handler_bip32_sign_sub_transaction(handler, sub, &path, 1, &witnesses), CARDANO_SUCCESS);
+  id = cardano_sub_transaction_get_id(sub);
+  expect_witness_signs(witnesses, 0, public_key, public_hex, id);
+  cardano_blake2b_hash_unref(&id);
+  cardano_vkey_witness_set_unref(&witnesses);
+
+  cardano_secure_key_handler_t* wrong = nullptr;
+  ASSERT_EQ(cardano_software_secure_key_handler_deserialize(cardano_buffer_get_data(buffer), cardano_buffer_get_size(buffer), get_invalid_passphrase, &wrong), CARDANO_SUCCESS);
+  cardano_bip32_public_key_t* rejected = nullptr;
+  EXPECT_EQ(cardano_secure_key_handler_bip32_get_extended_account_public_key(wrong, { 1852, 1815, 0 }, &rejected), CARDANO_ERROR_INVALID_PASSPHRASE);
+  EXPECT_EQ(rejected, nullptr);
+  // Version 2 is exclusively BIP32; reject the type before attempting decryption.
+  cardano_buffer_get_data(buffer)[5]    = (byte_t)CARDANO_SECURE_KEY_HANDLER_TYPE_ED25519;
+  cardano_secure_key_handler_t* invalid = nullptr;
+  EXPECT_EQ(cardano_software_secure_key_handler_deserialize(cardano_buffer_get_data(buffer), cardano_buffer_get_size(buffer), get_passphrase, &invalid), CARDANO_ERROR_DECODING);
+  EXPECT_EQ(invalid, nullptr);
+
+  cardano_secure_key_handler_unref(&wrong);
+  cardano_secure_key_handler_unref(&handler);
+  cardano_bip32_private_key_unref(&root);
+  cardano_bip32_private_key_unref(&account);
+  cardano_bip32_public_key_unref(&expected);
+  cardano_bip32_public_key_unref(&observed);
+  cardano_bip32_public_key_unref(&child);
+  cardano_ed25519_public_key_unref(&public_key);
+  cardano_buffer_unref(&buffer);
+  cardano_cbor_reader_unref(&reader);
+  cardano_transaction_unref(&tx);
+  cardano_sub_transaction_unref(&sub);
+}
+
+TEST(cardano_software_secure_key_handler_new_with_bip39_passphrase, emptyDerivationMatchesLegacyAndPreservesVersionOne)
+{
+  byte_t entropy[32];
+  from_hex_to_buffer(ENTROPY_BYTES, entropy, sizeof(entropy));
+  cardano_secure_key_handler_t* handler = nullptr;
+  ASSERT_EQ(cardano_software_secure_key_handler_new_with_bip39_passphrase(entropy, sizeof(entropy), nullptr, 0, (const byte_t*)PASSWORD, strlen(PASSWORD), get_passphrase, &handler), CARDANO_SUCCESS);
+  cardano_bip32_public_key_t* key = nullptr;
+  ASSERT_EQ(cardano_secure_key_handler_bip32_get_extended_account_public_key(handler, { 1852, 1815, 0 }, &key), CARDANO_SUCCESS);
+  char hex[129] = { 0 };
+  ASSERT_EQ(cardano_bip32_public_key_to_hex(key, hex, sizeof(hex)), CARDANO_SUCCESS);
+  EXPECT_STREQ(hex, EXTENDED_ACCOUNT_0_PUB_KEY);
+  cardano_bip32_public_key_unref(&key);
+  cardano_secure_key_handler_unref(&handler);
+  byte_t serialized[256];
+  from_hex_to_buffer(SERIALIZED_BIP32_KEY_HANDLER, serialized, strlen(SERIALIZED_BIP32_KEY_HANDLER) / 2U);
+  ASSERT_EQ(cardano_software_secure_key_handler_deserialize(serialized, strlen(SERIALIZED_BIP32_KEY_HANDLER) / 2U, get_passphrase, &handler), CARDANO_SUCCESS);
+  cardano_buffer_t* buffer = nullptr;
+  ASSERT_EQ(cardano_secure_key_handler_serialize(handler, &buffer), CARDANO_SUCCESS);
+  ASSERT_EQ(cardano_buffer_get_size(buffer), strlen(SERIALIZED_BIP32_KEY_HANDLER) / 2U);
+  EXPECT_EQ(memcmp(cardano_buffer_get_data(buffer), serialized, cardano_buffer_get_size(buffer)), 0);
+  cardano_buffer_unref(&buffer);
+  cardano_secure_key_handler_unref(&handler);
+}
+
+TEST(cardano_software_secure_key_handler_new_with_bip39_passphrase, validatesInputsAndRollsBackAllocationFailures)
+{
+  byte_t                        entropy[32] = { 0 };
+  cardano_secure_key_handler_t* handler     = nullptr;
+  EXPECT_EQ(cardano_software_secure_key_handler_new_with_bip39_passphrase(entropy, 17, nullptr, 0, (const byte_t*)PASSWORD, strlen(PASSWORD), get_passphrase, &handler), CARDANO_ERROR_INVALID_ARGUMENT);
+  EXPECT_EQ(cardano_software_secure_key_handler_new_with_bip39_passphrase(entropy, 32, nullptr, 1, (const byte_t*)PASSWORD, strlen(PASSWORD), get_passphrase, &handler), CARDANO_ERROR_POINTER_IS_NULL);
+  EXPECT_EQ(cardano_software_secure_key_handler_new_with_bip39_passphrase(entropy, 32, nullptr, 0, (const byte_t*)PASSWORD, strlen(PASSWORD), get_passphrase, nullptr), CARDANO_ERROR_POINTER_IS_NULL);
+  bool succeeded = false;
+  for (int limit = 0; limit < 40 && !succeeded; ++limit)
+  {
+    reset_allocators_run_count();
+    set_malloc_limit(limit);
+    cardano_set_allocators(fail_malloc_at_limit, realloc, free);
+    const auto error = cardano_software_secure_key_handler_new_with_bip39_passphrase(entropy, sizeof(entropy), (const byte_t*)"test", 4, (const byte_t*)PASSWORD, strlen(PASSWORD), get_passphrase, &handler);
+    cardano_set_allocators(malloc, realloc, free);
+    reset_limited_malloc();
+    if (error == CARDANO_SUCCESS)
+    {
+      succeeded = true;
+    }
+    else
+    {
+      EXPECT_EQ(error, CARDANO_ERROR_MEMORY_ALLOCATION_FAILED);
+      EXPECT_EQ(handler, nullptr);
+    }
+    cardano_secure_key_handler_unref(&handler);
+  }
+  EXPECT_TRUE(succeeded);
 }
