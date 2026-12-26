@@ -1116,23 +1116,41 @@ cardano_software_secure_key_handler_new_with_bip39_passphrase(
   {
     return CARDANO_ERROR_POINTER_IS_NULL;
   }
+
   *secure_key_handler = NULL;
-  if (entropy_bytes == NULL || passphrase == NULL || get_passphrase == NULL || (derivation_passphrase == NULL && derivation_passphrase_len != 0U))
+
+  if ((entropy_bytes == NULL) || (passphrase == NULL) || (get_passphrase == NULL) || ((derivation_passphrase == NULL) && (derivation_passphrase_len != 0U)))
   {
     return CARDANO_ERROR_POINTER_IS_NULL;
   }
-  if (passphrase_len == 0U || passphrase_len > 128U || (entropy_bytes_len != 16U && entropy_bytes_len != 20U && entropy_bytes_len != 24U && entropy_bytes_len != 28U && entropy_bytes_len != 32U))
+
+  if ((passphrase_len == 0U) || (passphrase_len > 128U) || ((entropy_bytes_len != 16U) && (entropy_bytes_len != 20U) && (entropy_bytes_len != 24U) && (entropy_bytes_len != 28U) && (entropy_bytes_len != 32U)))
   {
     return CARDANO_ERROR_INVALID_ARGUMENT;
   }
+
   cardano_bip32_private_key_t* root   = NULL;
   cardano_error_t              result = cardano_bip32_private_key_from_bip39_entropy(
-    derivation_passphrase, derivation_passphrase_len, entropy_bytes, entropy_bytes_len, &root);
+    derivation_passphrase,
+    derivation_passphrase_len,
+    entropy_bytes,
+    entropy_bytes_len,
+    &root);
+
   if (result == CARDANO_SUCCESS)
   {
-    result = new_bip32_material(cardano_bip32_private_key_get_data(root), cardano_bip32_private_key_get_bytes_size(root), passphrase, passphrase_len, get_passphrase, true, secure_key_handler);
+    result = new_bip32_material(
+      cardano_bip32_private_key_get_data(root),
+      cardano_bip32_private_key_get_bytes_size(root),
+      passphrase,
+      passphrase_len,
+      get_passphrase,
+      true,
+      secure_key_handler);
   }
+
   cardano_bip32_private_key_unref(&root);
+
   return result;
 }
 

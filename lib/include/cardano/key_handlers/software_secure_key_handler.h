@@ -117,29 +117,22 @@ CARDANO_EXPORT cardano_error_t cardano_software_secure_key_handler_new(
   cardano_secure_key_handler_t** secure_key_handler);
 
 /**
- * \brief Creates a BIP32 handler using a separate BIP39 derivation passphrase.
+ * \brief Creates a BIP32 handler with separate derivation and storage passphrases.
  *
- * Derives the root with cardano_bip32_private_key_from_bip39_entropy and encrypts
- * its 96 bytes using the storage passphrase. The derivation passphrase is never
- * retained. Decryption callbacks supply only the storage passphrase. Inputs are
- * borrowed and are not erased; the caller must erase them after use. Temporary
- * root keys and decrypted key buffers are erased on release.
+ * Encrypts the derived root in a version-2 envelope, which older readers reject.
+ * Version-1 wallets remain supported. Inputs are borrowed, not retained or erased;
+ * callers erase them after use. Temporary root keys are erased on release.
  *
- * Serialization uses envelope version 2, which older library versions reject.
- * Version 1 entropy-backed handlers remain readable and serialize as version 1.
- * This factory uses version 2 even with an empty derivation passphrase.
- * Mnemonic-to-entropy conversion supports English words only. Passphrase bytes
- * are passed verbatim; callers supply any required UTF-8 normalization.
- *
- * \param[in] entropy_bytes BIP39 entropy, borrowed for the call.
+ * \param[in] entropy_bytes BIP39 entropy.
  * \param[in] entropy_bytes_len 16, 20, 24, 28 or 32 bytes.
- * \param[in] derivation_passphrase Optional derivation password; NULL only if length is zero.
- * \param[in] derivation_passphrase_len Derivation password byte length; zero is allowed.
- * \param[in] passphrase Nonempty storage encryption password.
- * \param[in] passphrase_len Storage password byte length. The callback supports at most 128 bytes.
- * \param[in] get_passphrase Callback supplying the storage password on each operation.
+ * \param[in] derivation_passphrase Verbatim bytes; caller handles normalization. NULL if length is zero.
+ * \param[in] derivation_passphrase_len Derivation passphrase length; zero is allowed.
+ * \param[in] passphrase Storage encryption passphrase.
+ * \param[in] passphrase_len Storage passphrase length, 1–128 bytes.
+ * \param[in] get_passphrase Callback supplying only the storage passphrase.
  * \param[out] secure_key_handler Owned handler on success; NULL on failure.
- * \return CARDANO_SUCCESS, a pointer/argument error, or a derivation/encryption/allocation error.
+ *
+ * \return CARDANO_SUCCESS or a native validation, derivation, encryption or allocation error.
  */
 CARDANO_NODISCARD
 CARDANO_EXPORT cardano_error_t cardano_software_secure_key_handler_new_with_bip39_passphrase(

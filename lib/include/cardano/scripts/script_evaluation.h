@@ -22,55 +22,44 @@
 #ifndef BIGLUP_LABS_INCLUDE_CARDANO_SCRIPT_EVALUATION_H
 #define BIGLUP_LABS_INCLUDE_CARDANO_SCRIPT_EVALUATION_H
 
+/* INCLUDES ******************************************************************/
+
 #include <cardano/buffer.h>
 #include <cardano/error.h>
 #include <cardano/export.h>
 #include <cardano/plutus_data/plutus_list.h>
 #include <cardano/protocol_params/cost_model.h>
+#include <cardano/scripts/script_evaluation_status.h>
+
+/* DECLARATIONS **************************************************************/
 
 #ifdef __cplusplus
 extern "C" {
-#endif
-
-/** \brief Immutable, reference-counted evaluation result owning all VM allocations. */
-typedef struct cardano_script_evaluation_t cardano_script_evaluation_t;
-
-/** \brief Script outcome, distinct from errors returned by the host API. */
-typedef enum
-{
-  CARDANO_SCRIPT_EVALUATION_SUCCESS             = 0, /**< A value was produced. */
-  CARDANO_SCRIPT_EVALUATION_ERROR               = 1, /**< The script failed. */
-  CARDANO_SCRIPT_EVALUATION_OUT_OF_BUDGET       = 2, /**< CPU or memory budget exhausted. */
-  CARDANO_SCRIPT_EVALUATION_UNSUPPORTED_BUILTIN = 3  /**< This VM does not implement a reached builtin. */
-} cardano_script_evaluation_status_t;
+#endif /* __cplusplus */
 
 /**
- * \brief Evaluates a standalone, single-CBOR-wrapped Plutus program.
+ * \brief Immutable, reference-counted evaluation result.
+ */
+typedef struct cardano_script_evaluation_t cardano_script_evaluation_t;
+
+/**
+ * \brief Evaluates a single-CBOR-wrapped Plutus program.
  *
- * Uses the same ledger decoder, cost-model selection and CEK evaluator as native
- * transaction evaluation. Language, program-version and builtin availability
- * are checked against protocol_major. No transaction context is synthesized:
- * callers supply data arguments in application order (for example datum,
- * redeemer, context). A successful value is not necessarily ledger validation
- * success; transaction validation imposes additional rules.
+ * Uses ledger language/protocol checks and an explicit cost model. The result
+ * owns its arena and argument snapshots. Callers supply any script context;
+ * successful evaluation does not establish transaction validity.
  *
- * All inputs are borrowed for this synchronous call. The immutable result owns
- * its VM arena and snapshots of the parameters. Later input mutations cannot
- * change the result. The arena's internal allocation ceiling applies independently of execution memory units; those
- * units are a ledger cost measure, not a process-memory limit.
- *
- * \param[in] script_bytes Exactly one CBOR bytestring containing flat program bytes.
- * \param[in] script_size Byte count; raw flat and double-wrapped forms are rejected.
+ * \param[in] script_bytes Borrowed CBOR-wrapped flat program.
+ * \param[in] script_size Script byte count.
  * \param[in] language Plutus V1 through V4.
  * \param[in] protocol_major Ledger major protocol version.
- * \param[in] cost_model Required model for this language; no implicit default is used.
- * \param[in] parameters Optional data arguments applied left to right; NULL means none.
- * \param[in] cpu_budget Nonnegative maximum CPU steps.
- * \param[in] memory_budget Nonnegative maximum execution memory units.
- * \param[out] evaluation Owned result on success, NULL on every host error.
- * \return CARDANO_SUCCESS for every script outcome, including failure and exhaustion.
- * Host errors include pointer/argument errors, invalid script encoding, cost-model
- * mismatch, allocation failure or the arena ceiling being exceeded.
+ * \param[in] cost_model Required model matching the language.
+ * \param[in] parameters Borrowed data arguments in application order; NULL means none.
+ * \param[in] cpu_budget Nonnegative CPU limit.
+ * \param[in] memory_budget Nonnegative execution-unit limit, not a process-memory cap.
+ * \param[out] evaluation Owned result on success; NULL on host failure.
+ *
+ * \return CARDANO_SUCCESS for any script outcome, or a native host error.
  */
 CARDANO_EXPORT cardano_error_t cardano_script_evaluate(
   const byte_t*                     script_bytes,
@@ -83,50 +72,57 @@ CARDANO_EXPORT cardano_error_t cardano_script_evaluate(
   int64_t                           memory_budget,
   cardano_script_evaluation_t**     evaluation);
 
-/** \brief Returns the script status; NULL returns CARDANO_SCRIPT_EVALUATION_ERROR.
+/**
+ * \brief Gets the script outcome.
  * \param[in] evaluation Borrowed result.
- * \return The script outcome.
+ * \return Status, or CARDANO_SCRIPT_EVALUATION_ERROR for NULL.
  */
 CARDANO_EXPORT cardano_script_evaluation_status_t cardano_script_evaluation_get_status(const cardano_script_evaluation_t* evaluation);
 
-/** \brief Reads charged execution units, including on script failure or exhaustion.
- * Charges may exceed the supplied budget because the machine charges in batches.
+/**
+ * \brief Reads spent units, including after failure or budget exhaustion.
+ * Batched charges may exceed the supplied limits.
+ *
  * \param[in] evaluation Borrowed result.
  * \param[out] cpu_steps Charged CPU steps.
  * \param[out] memory_units Charged memory units.
- * \return CARDANO_SUCCESS or CARDANO_ERROR_POINTER_IS_NULL (outputs unchanged).
+ * \return CARDANO_SUCCESS, or CARDANO_ERROR_POINTER_IS_NULL with outputs unchanged.
  */
 CARDANO_EXPORT cardano_error_t cardano_script_evaluation_get_spent(
   const cardano_script_evaluation_t* evaluation,
   int64_t*                           cpu_steps,
   int64_t*                           memory_units);
 
-/** \brief Encodes the resulting value as a single-CBOR-wrapped program.
- * Preserves the input program's version. Some VM values (for example BLS values)
- * have no flat encoding: evaluation can succeed while this operation fails.
+/**
+ * \brief Encodes the result as CBOR, preserving the input program version.
  * \param[in] evaluation Borrowed result.
- * \param[out] cbor Owned buffer on success, NULL on failure.
- * \return CARDANO_SUCCESS, CARDANO_ERROR_ILLEGAL_STATE for a non-success outcome,
- * CARDANO_ERROR_INVALID_ARGUMENT for an unencodable value, or a pointer/allocation error.
+ * \param[out] cbor Owned buffer on success; NULL on failure.
+ * \return CARDANO_SUCCESS, CARDANO_ERROR_ILLEGAL_STATE for a failed script,
+ * CARDANO_ERROR_INVALID_ARGUMENT for an unencodable value, or a native pointer/allocation error.
  */
 CARDANO_EXPORT cardano_error_t cardano_script_evaluation_to_cbor(const cardano_script_evaluation_t* evaluation, cardano_buffer_t** cbor);
 
 /**
- * \brief Takes a reference. NULL is a no-op.
- * \param[in] evaluation Result to retain.
+ * \brief Retains a result.
+ * \param[in] evaluation Result to retain; NULL is a no-op.
  */
 CARDANO_EXPORT void cardano_script_evaluation_ref(cardano_script_evaluation_t* evaluation);
-/** \brief Releases a reference and clears the pointer. NULL is a no-op.
- * \param[in,out] evaluation Result to release. The last reference releases the VM arena.
+
+/**
+ * \brief Releases a reference and clears the pointer.
+ * \param[in,out] evaluation Result to release; NULL is a no-op.
  */
 CARDANO_EXPORT void cardano_script_evaluation_unref(cardano_script_evaluation_t** evaluation);
-/** \brief Returns the reference count, or zero for NULL.
+
+/**
+ * \brief Gets the reference count.
  * \param[in] evaluation Borrowed result.
- * \return Reference count.
+ * \return Reference count, or zero for NULL.
  */
 CARDANO_EXPORT size_t cardano_script_evaluation_refcount(const cardano_script_evaluation_t* evaluation);
 
 #ifdef __cplusplus
 }
-#endif
-#endif
+#endif /* __cplusplus */
+
+#endif /* BIGLUP_LABS_INCLUDE_CARDANO_SCRIPT_EVALUATION_H */
