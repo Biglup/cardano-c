@@ -92,7 +92,7 @@ _cardano_pointer_address_variable_length_decode(const byte_t* array, size_t tota
 
   do
   {
-    if (*bytes_read >= size - total_bytes || *bytes_read >= 10U)
+    if ((*bytes_read >= (size - total_bytes)) || (*bytes_read >= 10U))
     {
       return CARDANO_ERROR_INVALID_ADDRESS_FORMAT;
     }
@@ -212,7 +212,7 @@ _cardano_pack_pointer_address(const cardano_address_t* address, byte_t* data, co
   assert(address != NULL);
   assert(data != NULL);
 
-  if (size < (size_t)ADDRESS_HEADER_SIZE + CARDANO_BLAKE2B_HASH_SIZE_224)
+  if (size < ((size_t)ADDRESS_HEADER_SIZE + (size_t)CARDANO_BLAKE2B_HASH_SIZE_224))
   {
     return -1;
   }
@@ -231,7 +231,7 @@ _cardano_pack_pointer_address(const cardano_address_t* address, byte_t* data, co
 
   bytes_written = _cardano_pointer_address_variable_length_encode(address->stake_pointer->slot, buffer, 10);
 
-  if (bytes_written == 0U || bytes_written > size - (size_t)total_bytes)
+  if ((bytes_written == 0U) || (bytes_written > (size - (size_t)total_bytes)))
   {
     return -1;
   }
@@ -246,7 +246,7 @@ _cardano_pack_pointer_address(const cardano_address_t* address, byte_t* data, co
 
   bytes_written = _cardano_pointer_address_variable_length_encode(address->stake_pointer->tx_index, buffer, 10);
 
-  if (bytes_written == 0U || bytes_written > size - (size_t)total_bytes)
+  if ((bytes_written == 0U) || (bytes_written > (size - (size_t)total_bytes)))
   {
     return -1;
   }
@@ -261,7 +261,7 @@ _cardano_pack_pointer_address(const cardano_address_t* address, byte_t* data, co
 
   bytes_written = _cardano_pointer_address_variable_length_encode(address->stake_pointer->cert_index, buffer, 10);
 
-  if (bytes_written == 0U || bytes_written > size - (size_t)total_bytes)
+  if ((bytes_written == 0U) || (bytes_written > (size - (size_t)total_bytes)))
   {
     return -1;
   }

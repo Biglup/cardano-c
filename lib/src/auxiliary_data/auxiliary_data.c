@@ -464,7 +464,7 @@ cardano_auxiliary_data_from_cbor(cardano_cbor_reader_t* reader, cardano_auxiliar
         *auxiliary_data = NULL;
         return result;
       }
-      array_size = next == CARDANO_CBOR_READER_STATE_END_ARRAY ? 1 : 2;
+      array_size = (next == CARDANO_CBOR_READER_STATE_END_ARRAY) ? INT64_C(1) : INT64_C(2);
     }
 
     if (array_size > 1)

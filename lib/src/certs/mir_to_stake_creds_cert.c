@@ -467,7 +467,7 @@ cardano_mir_to_stake_creds_cert_to_cip116_json(
     else
     {
       amount_str[0] = '-';
-      str_size      = 1U + cardano_safe_uint64_to_string(kvp_data->value + 1U, amount_str + 1U, sizeof(amount_str) - 1U);
+      str_size      = 1U + cardano_safe_uint64_to_string(kvp_data->value + 1U, &amount_str[1], sizeof(amount_str) - 1U);
     }
 
     cardano_json_writer_write_string(writer, amount_str, str_size);
@@ -599,12 +599,12 @@ cardano_mir_to_stake_creds_cert_insert_delta(
   const size_t   bits     = cardano_bigint_bit_length(delta);
   const uint64_t value    = cardano_bigint_to_unsigned_int(delta);
 
-  if (bits > 64U && !(negative && bits == 65U && value == 0U))
+  if ((bits > 64U) && !(negative && (bits == 65U) && (value == 0U)))
   {
     return CARDANO_ERROR_INTEGER_OVERFLOW;
   }
 
-  return insert_delta_argument(cert, credential, negative ? value - 1U : value, negative);
+  return insert_delta_argument(cert, credential, negative ? (value - 1U) : value, negative);
 }
 
 cardano_error_t
@@ -613,7 +613,7 @@ cardano_mir_to_stake_creds_cert_get_delta_at(
   size_t                                   index,
   cardano_bigint_t**                       delta)
 {
-  if (cert == NULL || delta == NULL)
+  if ((cert == NULL) || (delta == NULL))
   {
     return CARDANO_ERROR_POINTER_IS_NULL;
   }
@@ -629,7 +629,7 @@ cardano_mir_to_stake_creds_cert_get_delta_at(
   const cardano_mir_to_stake_creds_cert_kvp_t* kvp    = (const cardano_mir_to_stake_creds_cert_kvp_t*)((const void*)object);
   const cardano_error_t                        result = cardano_bigint_from_unsigned_int(kvp->value, delta);
 
-  if (result == CARDANO_SUCCESS && kvp->negative)
+  if ((result == CARDANO_SUCCESS) && kvp->negative)
   {
     cardano_bigint_not(*delta, *delta);
   }

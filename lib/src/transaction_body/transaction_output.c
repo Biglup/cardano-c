@@ -211,7 +211,7 @@ cardano_transaction_output_from_cbor(cardano_cbor_reader_t* reader, cardano_tran
         return read_key_result;
       }
 
-      if (key <= 3U && (seen_fields & (1U << key)) != 0U)
+      if ((key <= 3U) && ((seen_fields & (1U << key)) != 0U))
       {
         cardano_address_unref(&address);
         cardano_value_unref(&value);
