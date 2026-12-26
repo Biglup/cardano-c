@@ -449,14 +449,25 @@ TEST(cardano_redeemer_list_to_cbor, canDeserializeAndReserializeSpendAndVoteMap)
   free(actual_cbor);
 }
 
-TEST(cardano_redeemer_list_from_cbor, rejectsIndexAboveUint32InMap)
+TEST(cardano_redeemer_list_from_cbor, checksUint32IndexBoundaryInMap)
 {
-  cardano_cbor_reader_t*   reader    = cardano_cbor_reader_from_hex("a182001b00000001000000008200820000", 32U);
-  cardano_redeemer_list_t* redeemers = nullptr;
-  EXPECT_NE(cardano_redeemer_list_from_cbor(reader, &redeemers), CARDANO_SUCCESS);
-  EXPECT_EQ(redeemers, nullptr);
-  cardano_redeemer_list_unref(&redeemers);
-  cardano_cbor_reader_unref(&reader);
+  const char* encodings[] = { "a182001b00000000ffffffff8200820000", "a182001b00000001000000008200820000" };
+  for (size_t i = 0; i < 2U; ++i)
+  {
+    cardano_cbor_reader_t*   reader    = cardano_cbor_reader_from_hex(encodings[i], strlen(encodings[i]));
+    cardano_redeemer_list_t* redeemers = nullptr;
+    EXPECT_EQ(cardano_redeemer_list_from_cbor(reader, &redeemers), i == 0U ? CARDANO_SUCCESS : CARDANO_ERROR_INVALID_ARGUMENT);
+    if (i == 0U)
+    {
+      EXPECT_EQ(cardano_redeemer_list_get_length(redeemers), 1U);
+    }
+    else
+    {
+      EXPECT_EQ(redeemers, nullptr);
+    }
+    cardano_redeemer_list_unref(&redeemers);
+    cardano_cbor_reader_unref(&reader);
+  }
 }
 
 TEST(cardano_redeemer_list_to_cbor, returnsErrorIfTwoRedeemersShareTagAndIndex)
