@@ -1576,6 +1576,64 @@ TEST(uplc_script_context, v3_treasury_withdrawals_put_script_accounts_first)
   EXPECT_EQ(tx_info_field_hex(kTxTreasuryOrderCbor, 3, 13), kExpected);
 }
 
+TEST(uplc_script_context, stake_pointers_are_normalized_as_in_the_ledger)
+{
+  // Arrange: each address tail holds slot, transaction index and certificate index.
+  struct
+  {
+      const char* tail;
+      const char* expected;
+  } const cases[] = {
+    { "010203", "010203" },
+    { "8fffffff7f83ff7f83ff7f", "1affffffff19ffff19ffff" },
+    { "90808080000203", "000000" },
+    { "0184800003", "000000" },
+    { "0102848000", "000000" },
+    // The pointer used by the shared serialization fixtures. Its slot is 16292793057.
+    { "bcd9819561bddc6614", "000000" },
+    // The slot wraps to 7, which is in range.
+    { "81808080808080808080070203", "070203" },
+  };
+
+  for (const auto& test_case: cases)
+  {
+    const std::string address  = "41" + std::string(56, '1') + test_case.tail;
+    char              size[3]  = { 0 };
+    const std::string expected = std::string("d8799fd87a9f") + test_case.expected + "ffff";
+
+    snprintf(size, sizeof(size), "%02x", (unsigned int)(address.size() / 2U));
+    const std::string encoded = std::string("8258") + size + address + "1a000f4240";
+
+    for (const int version: { 1, 2, 3 })
+    {
+      cardano_transaction_t*             tx      = decode_tx(kTxWithIntervalCbor);
+      cardano_utxo_list_t*               utxos   = decode_utxos(kUtxoCbor);
+      cardano_transaction_body_t*        body    = cardano_transaction_get_body(tx);
+      cardano_transaction_output_list_t* outputs = cardano_transaction_body_get_outputs(body);
+      cardano_cbor_reader_t*             reader  = cardano_cbor_reader_from_hex(encoded.c_str(), encoded.size());
+      cardano_transaction_output_t*      decoded = NULL;
+      ASSERT_EQ(cardano_transaction_output_from_cbor(reader, &decoded), CARDANO_SUCCESS);
+      ASSERT_EQ(cardano_transaction_output_list_add(outputs, decoded), CARDANO_SUCCESS);
+
+      // Act
+      cardano_plutus_data_t* tx_info = build_tx_info(tx, utxos, version);
+      ASSERT_NE(tx_info, nullptr);
+
+      // Assert
+      EXPECT_NE(field_hex(tx_info, (version == 1) ? 1U : 2U).find(expected), std::string::npos) << test_case.tail << " in V" << version;
+
+      // Cleanup
+      cardano_plutus_data_unref(&tx_info);
+      cardano_transaction_output_unref(&decoded);
+      cardano_cbor_reader_unref(&reader);
+      cardano_transaction_output_list_unref(&outputs);
+      cardano_transaction_body_unref(&body);
+      cardano_utxo_list_unref(&utxos);
+      cardano_transaction_unref(&tx);
+    }
+  }
+}
+
 TEST(uplc_script_context, output_asset_names_follow_byte_order)
 {
   static const char* kExpectedV1 =

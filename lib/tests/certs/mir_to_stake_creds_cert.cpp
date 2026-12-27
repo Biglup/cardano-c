@@ -1150,3 +1150,80 @@ TEST(cardano_mir_to_stake_creds_cert_from_cbor, closesArraysBeforeReadingFollowi
     cardano_cbor_reader_unref(&reader);
   }
 }
+
+TEST(cardano_mir_to_stake_creds_cert_insert_delta, preservesSignedCborDomainAndLegacyUnsignedErrors)
+{
+  for (const char* decimal: { "0", "18446744073709551615", "-1", "-9223372036854775808", "-18446744073709551616" })
+  {
+    cardano_bigint_t*                  delta      = NULL;
+    cardano_bigint_t*                  observed   = NULL;
+    cardano_credential_t*              credential = NULL;
+    cardano_mir_to_stake_creds_cert_t* cert       = NULL;
+    cardano_mir_to_stake_creds_cert_t* parsed     = NULL;
+    cardano_mir_to_stake_creds_cert_t* copied     = NULL;
+    ASSERT_EQ(cardano_bigint_from_string(decimal, strlen(decimal), 10, &delta), CARDANO_SUCCESS);
+    ASSERT_EQ(cardano_credential_from_hash_hex(CREDENTIAL_HASH, strlen(CREDENTIAL_HASH), CARDANO_CREDENTIAL_TYPE_KEY_HASH, &credential), CARDANO_SUCCESS);
+    ASSERT_EQ(cardano_mir_to_stake_creds_cert_new(CARDANO_MIR_CERT_POT_TYPE_RESERVE, &cert), CARDANO_SUCCESS);
+    ASSERT_EQ(cardano_mir_to_stake_creds_cert_insert_delta(cert, credential, delta), CARDANO_SUCCESS);
+    cardano_cbor_writer_t* writer = cardano_cbor_writer_new();
+    ASSERT_EQ(cardano_mir_to_stake_creds_cert_to_cbor(cert, writer), CARDANO_SUCCESS);
+    std::vector<char> hex(cardano_cbor_writer_get_hex_size(writer));
+    ASSERT_EQ(cardano_cbor_writer_encode_hex(writer, hex.data(), hex.size()), CARDANO_SUCCESS);
+    cardano_cbor_reader_t* reader = cardano_cbor_reader_from_hex(hex.data(), strlen(hex.data()));
+    ASSERT_EQ(cardano_mir_to_stake_creds_cert_from_cbor(reader, &parsed), CARDANO_SUCCESS);
+    ASSERT_EQ(cardano_mir_to_stake_creds_cert_deep_clone(parsed, &copied), CARDANO_SUCCESS);
+    ASSERT_EQ(cardano_mir_to_stake_creds_cert_get_delta_at(copied, 0, &observed), CARDANO_SUCCESS);
+    EXPECT_TRUE(cardano_bigint_equals(delta, observed));
+    cardano_json_writer_t* json = cardano_json_writer_new(CARDANO_JSON_FORMAT_COMPACT);
+    ASSERT_EQ(cardano_mir_to_stake_creds_cert_to_cip116_json(copied, json), CARDANO_SUCCESS);
+    char* json_str = encode_json(json);
+    EXPECT_NE(std::string(json_str).find(std::string("\"value\":\"") + decimal + "\""), std::string::npos);
+    free(json_str);
+    cardano_json_writer_unref(&json);
+    uint64_t              amount = 123U;
+    cardano_credential_t* key    = NULL;
+    if (decimal[0] == '-')
+    {
+      EXPECT_EQ(cardano_mir_to_stake_creds_cert_get_value_at(parsed, 0, &amount), CARDANO_ERROR_INTEGER_OVERFLOW);
+      EXPECT_EQ(cardano_mir_to_stake_creds_cert_get_key_value_at(parsed, 0, &key, &amount), CARDANO_ERROR_INTEGER_OVERFLOW);
+      EXPECT_EQ(amount, 123U);
+      EXPECT_EQ(key, nullptr);
+      if (strcmp(decimal, "-1") == 0)
+      {
+        EXPECT_EQ(std::string(hex.data()), std::string(CBOR_USE_RESERVES_TO_CREDS).substr(0, strlen(CBOR_USE_RESERVES_TO_CREDS) - 2U) + "20");
+      }
+    }
+    else
+    {
+      EXPECT_EQ(cardano_mir_to_stake_creds_cert_get_value_at(parsed, 0, &amount), CARDANO_SUCCESS);
+      EXPECT_EQ(amount, cardano_bigint_to_unsigned_int(delta));
+    }
+    cardano_credential_unref(&key);
+    cardano_bigint_unref(&delta);
+    cardano_bigint_unref(&observed);
+    cardano_credential_unref(&credential);
+    cardano_mir_to_stake_creds_cert_unref(&cert);
+    cardano_mir_to_stake_creds_cert_unref(&parsed);
+    cardano_mir_to_stake_creds_cert_unref(&copied);
+    cardano_cbor_writer_unref(&writer);
+    cardano_cbor_reader_unref(&reader);
+  }
+}
+
+TEST(cardano_mir_to_stake_creds_cert_insert_delta, rejectsValuesOutsideCborIntegerDomain)
+{
+  cardano_mir_to_stake_creds_cert_t* cert       = NULL;
+  cardano_credential_t*              credential = NULL;
+  ASSERT_EQ(cardano_mir_to_stake_creds_cert_new(CARDANO_MIR_CERT_POT_TYPE_RESERVE, &cert), CARDANO_SUCCESS);
+  ASSERT_EQ(cardano_credential_from_hash_hex(CREDENTIAL_HASH, strlen(CREDENTIAL_HASH), CARDANO_CREDENTIAL_TYPE_KEY_HASH, &credential), CARDANO_SUCCESS);
+  for (const char* decimal: { "18446744073709551616", "-18446744073709551617" })
+  {
+    cardano_bigint_t* delta = NULL;
+    ASSERT_EQ(cardano_bigint_from_string(decimal, strlen(decimal), 10, &delta), CARDANO_SUCCESS);
+    EXPECT_EQ(cardano_mir_to_stake_creds_cert_insert_delta(cert, credential, delta), CARDANO_ERROR_INTEGER_OVERFLOW);
+    EXPECT_EQ(cardano_mir_to_stake_creds_cert_get_size(cert), 0U);
+    cardano_bigint_unref(&delta);
+  }
+  cardano_mir_to_stake_creds_cert_unref(&cert);
+  cardano_credential_unref(&credential);
+}

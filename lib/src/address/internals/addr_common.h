@@ -411,4 +411,22 @@ cardano_error_t _cardano_to_bech32_addr(
  */
 void _cardano_address_deallocate(void* object);
 
+/**
+ * \brief Decodes the address of a transaction output.
+ *
+ * Before Babbage the ledger accepted pointer addresses with overflowing coordinates or trailing bytes in transaction
+ * outputs. An output does not carry its era, so those addresses must stay decodable here. Every other address type is
+ * decoded with \ref cardano_address_from_bytes, which already ignores trailing bytes for the types an output can hold.
+ *
+ * Coordinates are returned as decoded. The ledger clamps out-of-range pointers to zero, which the script context
+ * builder does when it encodes them.
+ *
+ * \param[in] data The address bytes.
+ * \param[in] size The number of address bytes.
+ * \param[out] address On success, the decoded address. The caller releases it with \ref cardano_address_unref.
+ *
+ * \return \ref CARDANO_SUCCESS on success, or an error code indicating the reason for failure.
+ */
+cardano_error_t _cardano_address_from_output_bytes(const byte_t* data, size_t size, cardano_address_t** address);
+
 #endif // BIGLUP_LABS_INCLUDE_CARDANO_ADDRESS_INTERNALS_COMMON_H

@@ -40,13 +40,13 @@ static const int64_t ADDRESS_HEADER_SIZE = 1;
 /* IMPLEMENTATION ************************************************************/
 
 size_t
-_cardano_pointer_address_variable_length_encode(uint32_t value, byte_t* buffer, size_t buffer_size)
+_cardano_pointer_address_variable_length_encode(uint64_t value, byte_t* buffer, size_t buffer_size)
 {
   assert(buffer != NULL);
   assert(buffer_size >= 10U);
 
   size_t   output_size    = 0;
-  uint32_t remaining      = value;
+  uint64_t remaining      = value;
   byte_t   tmp_buffer[10] = { 0 };
 
   tmp_buffer[output_size] = ((uint8_t)(remaining & 127U));
@@ -73,35 +73,49 @@ _cardano_pointer_address_variable_length_encode(uint32_t value, byte_t* buffer, 
   return output_size;
 }
 
-int64_t
-_cardano_pointer_address_variable_length_decode(const byte_t* array, size_t total_bytes, size_t size, size_t* bytes_read)
+cardano_error_t
+_cardano_pointer_address_variable_length_decode(const byte_t* array, size_t total_bytes, size_t size, bool lenient, size_t* bytes_read, uint64_t* decoded)
 {
+  uint64_t value = 0;
+  byte_t   byte  = 0;
+
   assert(array != NULL);
   assert(bytes_read != NULL);
+  assert(decoded != NULL);
 
-  uint32_t value = 0;
-  *bytes_read    = 0;
-  byte_t byte    = 0;
+  *bytes_read = 0;
+
+  if (total_bytes >= size)
+  {
+    return CARDANO_ERROR_INVALID_ADDRESS_FORMAT;
+  }
 
   do
   {
-    if (((*bytes_read) + total_bytes) >= size)
+    if (*bytes_read >= (size - total_bytes))
     {
-      return -1;
+      return CARDANO_ERROR_INVALID_ADDRESS_FORMAT;
     }
 
-    byte  = array[*bytes_read];
-    value = (value << 7U) | (byte & 127U);
+    byte = array[*bytes_read];
 
+    if (!lenient && ((*bytes_read >= 10U) || (value > (UINT64_MAX >> 7U))))
+    {
+      return CARDANO_ERROR_INVALID_ADDRESS_FORMAT;
+    }
+
+    value = (value << 7U) | (byte & 127U);
     ++(*bytes_read);
   }
-  while ((byte & 128U) > 0U);
+  while ((byte & 128U) != 0U);
 
-  return value;
+  *decoded = value;
+
+  return CARDANO_SUCCESS;
 }
 
 cardano_error_t
-_cardano_unpack_pointer_address(const byte_t* data, const size_t size, cardano_pointer_address_t** address)
+_cardano_unpack_pointer_address(const byte_t* data, const size_t size, const bool lenient, cardano_pointer_address_t** address)
 {
   assert(data != NULL);
   assert(address != NULL);
@@ -139,44 +153,47 @@ _cardano_unpack_pointer_address(const byte_t* data, const size_t size, cardano_p
   size_t bytes_read  = 0;
   size_t total_bytes = ADDRESS_HEADER_SIZE + (int64_t)CARDANO_BLAKE2B_HASH_SIZE_224;
 
-  const int64_t slot = _cardano_pointer_address_variable_length_decode(&data[total_bytes], total_bytes, size, &bytes_read);
+  const cardano_error_t slot_result = _cardano_pointer_address_variable_length_decode(&data[total_bytes], total_bytes, size, lenient, &bytes_read, &stake_pointer.slot);
 
-  if (slot < 0)
+  if (slot_result != CARDANO_SUCCESS)
   {
     cardano_credential_unref(&payment_credential);
 
     return CARDANO_ERROR_INVALID_ADDRESS_FORMAT;
   }
-
-  stake_pointer.slot = (size_t)slot;
 
   total_bytes += bytes_read;
   bytes_read  = 0;
 
-  const int64_t tx_index = _cardano_pointer_address_variable_length_decode(&data[total_bytes], total_bytes, size, &bytes_read);
+  const cardano_error_t tx_index_result = _cardano_pointer_address_variable_length_decode(&data[total_bytes], total_bytes, size, lenient, &bytes_read, &stake_pointer.tx_index);
 
-  if (tx_index < 0)
+  if (tx_index_result != CARDANO_SUCCESS)
   {
     cardano_credential_unref(&payment_credential);
 
     return CARDANO_ERROR_INVALID_ADDRESS_FORMAT;
   }
-
-  stake_pointer.tx_index = (size_t)tx_index;
 
   total_bytes += bytes_read;
   bytes_read  = 0;
 
-  const int64_t cert_index = _cardano_pointer_address_variable_length_decode(&data[total_bytes], total_bytes, size, &bytes_read);
+  const cardano_error_t cert_index_result = _cardano_pointer_address_variable_length_decode(&data[total_bytes], total_bytes, size, lenient, &bytes_read, &stake_pointer.cert_index);
 
-  if (cert_index < 0)
+  if (cert_index_result != CARDANO_SUCCESS)
   {
     cardano_credential_unref(&payment_credential);
 
     return CARDANO_ERROR_INVALID_ADDRESS_FORMAT;
   }
 
-  stake_pointer.cert_index = (size_t)cert_index;
+  total_bytes += bytes_read;
+
+  if (!lenient && (total_bytes != size))
+  {
+    cardano_credential_unref(&payment_credential);
+
+    return CARDANO_ERROR_INVALID_ADDRESS_FORMAT;
+  }
 
   cardano_error_t pointer_address_result = cardano_pointer_address_from_credentials(
     network_id,
@@ -195,6 +212,11 @@ _cardano_pack_pointer_address(const cardano_address_t* address, byte_t* data, co
   assert(address != NULL);
   assert(data != NULL);
 
+  if (size < ((size_t)ADDRESS_HEADER_SIZE + (size_t)CARDANO_BLAKE2B_HASH_SIZE_224))
+  {
+    return -1;
+  }
+
   data[0] = ((byte_t)address->type << 4U) | (byte_t)(*address->network_id);
 
   cardano_safe_memcpy(
@@ -207,7 +229,12 @@ _cardano_pack_pointer_address(const cardano_address_t* address, byte_t* data, co
   size_t  bytes_written = 0;
   byte_t  buffer[10]    = { 0 };
 
-  bytes_written = _cardano_pointer_address_variable_length_encode((uint32_t)address->stake_pointer->slot, buffer, 10);
+  bytes_written = _cardano_pointer_address_variable_length_encode(address->stake_pointer->slot, buffer, 10);
+
+  if ((bytes_written == 0U) || (bytes_written > (size - (size_t)total_bytes)))
+  {
+    return -1;
+  }
 
   cardano_safe_memcpy(
     &data[total_bytes],
@@ -217,7 +244,12 @@ _cardano_pack_pointer_address(const cardano_address_t* address, byte_t* data, co
 
   total_bytes += (int64_t)bytes_written;
 
-  bytes_written = _cardano_pointer_address_variable_length_encode((uint32_t)address->stake_pointer->tx_index, buffer, 10);
+  bytes_written = _cardano_pointer_address_variable_length_encode(address->stake_pointer->tx_index, buffer, 10);
+
+  if ((bytes_written == 0U) || (bytes_written > (size - (size_t)total_bytes)))
+  {
+    return -1;
+  }
 
   cardano_safe_memcpy(
     &data[total_bytes],
@@ -227,7 +259,12 @@ _cardano_pack_pointer_address(const cardano_address_t* address, byte_t* data, co
 
   total_bytes += (int64_t)bytes_written;
 
-  bytes_written = _cardano_pointer_address_variable_length_encode((uint32_t)address->stake_pointer->cert_index, buffer, 10);
+  bytes_written = _cardano_pointer_address_variable_length_encode(address->stake_pointer->cert_index, buffer, 10);
+
+  if ((bytes_written == 0U) || (bytes_written > (size - (size_t)total_bytes)))
+  {
+    return -1;
+  }
 
   cardano_safe_memcpy(
     &data[total_bytes],

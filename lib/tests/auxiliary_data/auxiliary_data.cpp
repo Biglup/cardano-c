@@ -1783,3 +1783,36 @@ TEST(cardano_auxiliary_data_from_cbor, rejectsDuplicateFieldsWithoutLeakingRepla
     cardano_cbor_reader_unref(&reader);
   }
 }
+
+TEST(cardano_auxiliary_data_from_cbor, preservesIndefiniteHistoricalPair)
+{
+  const std::string         encoded   = "9f" + std::string(SHELLEY_AUXILIARY_DATA_CBOR).substr(2) + "ff";
+  cardano_cbor_reader_t*    reader    = cardano_cbor_reader_from_hex(encoded.c_str(), encoded.size());
+  cardano_auxiliary_data_t* auxiliary = NULL;
+  ASSERT_EQ(cardano_auxiliary_data_from_cbor(reader, &auxiliary), CARDANO_SUCCESS);
+  cardano_native_script_list_t* scripts = cardano_auxiliary_data_get_native_scripts(auxiliary);
+  ASSERT_NE(scripts, nullptr);
+  EXPECT_EQ(cardano_native_script_list_get_length(scripts), 2U);
+  cardano_cbor_writer_t* writer = cardano_cbor_writer_new();
+  ASSERT_EQ(cardano_auxiliary_data_to_cbor(auxiliary, writer), CARDANO_SUCCESS);
+  std::vector<char> hex(cardano_cbor_writer_get_hex_size(writer));
+  ASSERT_EQ(cardano_cbor_writer_encode_hex(writer, hex.data(), hex.size()), CARDANO_SUCCESS);
+  EXPECT_EQ(std::string(hex.data()), encoded);
+  cardano_cbor_writer_unref(&writer);
+  cardano_native_script_list_unref(&scripts);
+  cardano_auxiliary_data_unref(&auxiliary);
+  cardano_cbor_reader_unref(&reader);
+}
+
+TEST(cardano_auxiliary_data_from_cbor, rejectsMalformedIndefiniteHistoricalPair)
+{
+  for (const char* encoded: { "9fa08000ff", "9fa080", "9fff" })
+  {
+    cardano_cbor_reader_t*    reader    = cardano_cbor_reader_from_hex(encoded, strlen(encoded));
+    cardano_auxiliary_data_t* auxiliary = NULL;
+    EXPECT_NE(cardano_auxiliary_data_from_cbor(reader, &auxiliary), CARDANO_SUCCESS);
+    EXPECT_EQ(auxiliary, nullptr);
+    cardano_auxiliary_data_unref(&auxiliary);
+    cardano_cbor_reader_unref(&reader);
+  }
+}

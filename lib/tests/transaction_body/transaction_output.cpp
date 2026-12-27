@@ -21,6 +21,7 @@
 
 /* INCLUDES ******************************************************************/
 
+#include <cardano/address/pointer_address.h>
 #include <cardano/error.h>
 
 #include <cardano/cbor/cbor_reader.h>
@@ -929,7 +930,7 @@ TEST(cardano_transaction_output_to_cbor, canDeserializeMayOutputWithPointerAddre
 
   ASSERT_EQ(cardano_cbor_writer_encode_hex(writer, hex, hex_size), CARDANO_SUCCESS);
 
-  EXPECT_STREQ(hex, "a2005826412813b99a80cfb4024374bd0f502959485aa56e0648564ff805f2e51b8cd9819561bddc6614011a02faf080");
+  EXPECT_STREQ(hex, "a2005826412813b99a80cfb4024374bd0f502959485aa56e0648564ff805f2e51bbcd9819561bddc6614011a02faf080");
 
   cardano_address_t*     address = cardano_transaction_output_get_address(output);
   cardano_address_type_t type;
@@ -1397,11 +1398,99 @@ TEST(cardano_transaction_output_to_cip116_json, canConvertMaryPointerOutput)
 
   // Assert
   EXPECT_EQ(error, CARDANO_SUCCESS);
-  const char* expected = R"({"address":"addr1gy5p8wv6sr8mgqjrwj7s75pft9y94ftwqey9vnlcqhew2xuvmxqe2cdam3npgxncrcd","amount":{"coin":"50000000"}})";
+  const char* expected = R"({"address":"addr1gy5p8wv6sr8mgqjrwj7s75pft9y94ftwqey9vnlcqhew2xaumxqe2cdam3npgv60hqa","amount":{"coin":"50000000"}})";
   EXPECT_STREQ(json_str, expected);
 
   // Cleanup
   cardano_json_writer_unref(&json);
   cardano_transaction_output_unref(&output);
   free(json_str);
+}
+
+TEST(cardano_transaction_output_from_cbor, rejectsDuplicateKnownFields)
+{
+  const std::string fields[] = { "00581d60" + std::string(56, '0'), "0100", "02" + std::string(DATUM_CBOR), "03d8185182014e4d01000033222220051200120011" };
+  for (const auto& duplicate: fields)
+  {
+    for (const bool indefinite: { false, true })
+    {
+      const std::string             encoded = std::string(indefinite ? "bf" : "a5") + std::string(CBOR).substr(2) + duplicate + (indefinite ? "ff" : "");
+      cardano_cbor_reader_t*        reader  = cardano_cbor_reader_from_hex(encoded.c_str(), encoded.size());
+      cardano_transaction_output_t* output  = NULL;
+      EXPECT_EQ(cardano_transaction_output_from_cbor(reader, &output), CARDANO_ERROR_INVALID_CBOR_MAP_KEY);
+      EXPECT_EQ(output, nullptr);
+      cardano_transaction_output_unref(&output);
+      cardano_cbor_reader_unref(&reader);
+    }
+  }
+}
+
+TEST(cardano_transaction_output_from_cbor, decodesHistoricalMalformedPointerAddresses)
+{
+  struct
+  {
+      const char*             tail;
+      cardano_stake_pointer_t expected;
+      const char*             canonical;
+  } const cases[] = {
+    { "01020399", { 1U, 2U, 3U }, "010203" },
+    { "838080808080808080050203", { UINT64_C(9223372036854775813), 2U, 3U }, "818080808080808080050203" },
+    { "8180808080808080808080070203", { 7U, 2U, 3U }, "070203" },
+  };
+
+  for (const auto& test_case: cases)
+  {
+    const std::string address_hex = "41" + std::string(56, '1') + test_case.tail;
+    char              size_hex[3] = { 0 };
+    snprintf(size_hex, sizeof(size_hex), "%02x", (unsigned int)(address_hex.size() / 2U));
+
+    // The parser for user-supplied addresses stays strict.
+    std::vector<byte_t> bytes;
+    for (size_t i = 0U; i < address_hex.size(); i += 2U)
+    {
+      bytes.push_back((byte_t)std::stoul(address_hex.substr(i, 2U), nullptr, 16));
+    }
+    cardano_address_t* strict = NULL;
+    EXPECT_EQ(cardano_address_from_bytes(bytes.data(), bytes.size(), &strict), CARDANO_ERROR_INVALID_ADDRESS_FORMAT);
+    EXPECT_EQ(strict, nullptr);
+
+    for (const bool is_map: { false, true })
+    {
+      const std::string             address = std::string("58") + size_hex + address_hex;
+      const std::string             encoded = is_map ? "a200" + address + "0101" : "82" + address + "01";
+      cardano_cbor_reader_t*        reader  = cardano_cbor_reader_from_hex(encoded.c_str(), encoded.size());
+      cardano_transaction_output_t* output  = NULL;
+      ASSERT_EQ(cardano_transaction_output_from_cbor(reader, &output), CARDANO_SUCCESS);
+
+      cardano_address_t*         decoded = cardano_transaction_output_get_address(output);
+      cardano_pointer_address_t* pointer = cardano_address_to_pointer_address(decoded);
+      cardano_stake_pointer_t    actual  = { 0U, 0U, 0U };
+      ASSERT_EQ(cardano_pointer_address_get_stake_pointer(pointer, &actual), CARDANO_SUCCESS);
+      EXPECT_EQ(actual.slot, test_case.expected.slot);
+      EXPECT_EQ(actual.tx_index, test_case.expected.tx_index);
+      EXPECT_EQ(actual.cert_index, test_case.expected.cert_index);
+      EXPECT_EQ(cardano_address_get_bytes_size(decoded), 29U + (strlen(test_case.canonical) / 2U));
+
+      cardano_pointer_address_unref(&pointer);
+      cardano_address_unref(&decoded);
+      cardano_transaction_output_unref(&output);
+      cardano_cbor_reader_unref(&reader);
+    }
+  }
+}
+
+TEST(cardano_transaction_output_from_cbor, rejectsTruncatedPointerAddresses)
+{
+  for (const char* tail: { "80", "0102", "010280" })
+  {
+    const std::string address_hex = "41" + std::string(56, '1') + tail;
+    char              size_hex[3] = { 0 };
+    snprintf(size_hex, sizeof(size_hex), "%02x", (unsigned int)(address_hex.size() / 2U));
+    const std::string             encoded = std::string("8258") + size_hex + address_hex + "01";
+    cardano_cbor_reader_t*        reader  = cardano_cbor_reader_from_hex(encoded.c_str(), encoded.size());
+    cardano_transaction_output_t* output  = NULL;
+    EXPECT_EQ(cardano_transaction_output_from_cbor(reader, &output), CARDANO_ERROR_INVALID_ADDRESS_FORMAT);
+    EXPECT_EQ(output, nullptr);
+    cardano_cbor_reader_unref(&reader);
+  }
 }

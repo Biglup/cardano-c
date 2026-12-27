@@ -1973,7 +1973,7 @@ TEST(cardano_transaction_has_script_data, returnsFalseIfNoScriptData)
 
 // Fuzzer found crashes
 
-TEST(cardano_transaction_from_cbor, returnsDecodingErrorIfRepeatedKeyInOutput)
+TEST(cardano_transaction_from_cbor, returnsInvalidMapKeyIfRepeatedKeyInOutput)
 {
   // Arrange
   cardano_transaction_t* transaction = NULL;
@@ -1984,7 +1984,7 @@ TEST(cardano_transaction_from_cbor, returnsDecodingErrorIfRepeatedKeyInOutput)
   cardano_error_t result = cardano_transaction_from_cbor(reader, &transaction);
 
   // Assert
-  EXPECT_EQ(result, CARDANO_ERROR_DECODING);
+  EXPECT_EQ(result, CARDANO_ERROR_INVALID_CBOR_MAP_KEY);
 
   // Cleanup
   cardano_cbor_reader_unref(&reader);

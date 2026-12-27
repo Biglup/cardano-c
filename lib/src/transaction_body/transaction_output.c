@@ -25,6 +25,7 @@
 #include <cardano/object.h>
 #include <cardano/transaction_body/transaction_output.h>
 
+#include "../address/internals/addr_common.h"
 #include "../allocators.h"
 #include "../cbor/cbor_validation.h"
 #include "../string_safe.h"
@@ -173,6 +174,8 @@ cardano_transaction_output_from_cbor(cardano_cbor_reader_t* reader, cardano_tran
       return read_map_result;
     }
 
+    uint8_t seen_fields = 0U;
+
     while (state != CARDANO_CBOR_READER_STATE_END_MAP)
     {
       peek_result = cardano_cbor_reader_peek_state(reader, &state);
@@ -209,6 +212,21 @@ cardano_transaction_output_from_cbor(cardano_cbor_reader_t* reader, cardano_tran
         return read_key_result;
       }
 
+      if ((key <= 3U) && ((seen_fields & (1U << key)) != 0U))
+      {
+        cardano_address_unref(&address);
+        cardano_value_unref(&value);
+        cardano_datum_unref(&datum);
+        cardano_script_unref(&script_ref);
+        *transaction_output = NULL;
+        cardano_cbor_reader_set_last_error(reader, "Duplicate transaction output field");
+        return CARDANO_ERROR_INVALID_CBOR_MAP_KEY;
+      }
+      if (key <= 3U)
+      {
+        seen_fields |= (uint8_t)(1U << key);
+      }
+
       switch (key)
       {
         case 0U:
@@ -230,7 +248,7 @@ cardano_transaction_output_from_cbor(cardano_cbor_reader_t* reader, cardano_tran
             return read_address_result;
           }
 
-          const cardano_error_t address_from_bytes_result = cardano_address_from_bytes(cardano_buffer_get_data(address_bytes), cardano_buffer_get_size(address_bytes), &address);
+          const cardano_error_t address_from_bytes_result = _cardano_address_from_output_bytes(cardano_buffer_get_data(address_bytes), cardano_buffer_get_size(address_bytes), &address);
 
           cardano_buffer_unref(&address_bytes);
 
@@ -435,7 +453,7 @@ cardano_transaction_output_from_cbor(cardano_cbor_reader_t* reader, cardano_tran
       return read_address_result;
     }
 
-    const cardano_error_t address_from_bytes_result = cardano_address_from_bytes(cardano_buffer_get_data(address_bytes), cardano_buffer_get_size(address_bytes), &address);
+    const cardano_error_t address_from_bytes_result = _cardano_address_from_output_bytes(cardano_buffer_get_data(address_bytes), cardano_buffer_get_size(address_bytes), &address);
 
     cardano_buffer_unref(&address_bytes);
 

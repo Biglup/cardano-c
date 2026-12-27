@@ -230,7 +230,7 @@ cardano_pointer_address_from_bytes(
     return CARDANO_ERROR_POINTER_IS_NULL;
   }
 
-  return _cardano_unpack_pointer_address(data, size, address);
+  return _cardano_unpack_pointer_address(data, size, false, address);
 }
 
 size_t
@@ -317,7 +317,7 @@ cardano_pointer_address_from_bech32(
     return CARDANO_ERROR_INVALID_ADDRESS_FORMAT;
   }
 
-  const cardano_error_t unpack_result = _cardano_unpack_pointer_address(decoded_data, data_size, address);
+  const cardano_error_t unpack_result = _cardano_unpack_pointer_address(decoded_data, data_size, false, address);
 
   _cardano_free(hrp);
   _cardano_free(decoded_data);

@@ -454,6 +454,19 @@ cardano_auxiliary_data_from_cbor(cardano_cbor_reader_t* reader, cardano_auxiliar
       return result;
     }
 
+    if (array_size < 0)
+    {
+      cardano_cbor_reader_state_t next = CARDANO_CBOR_READER_STATE_UNDEFINED;
+      result                           = cardano_cbor_reader_peek_state(reader, &next);
+      if (result != CARDANO_SUCCESS)
+      {
+        cardano_auxiliary_data_unref(&new_auxiliary_data);
+        *auxiliary_data = NULL;
+        return result;
+      }
+      array_size = (next == CARDANO_CBOR_READER_STATE_END_ARRAY) ? INT64_C(1) : INT64_C(2);
+    }
+
     if (array_size > 1)
     {
       result = cardano_native_script_list_from_cbor(reader, &new_auxiliary_data->native_scripts);

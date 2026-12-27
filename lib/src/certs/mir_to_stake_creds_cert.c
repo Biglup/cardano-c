@@ -65,6 +65,7 @@ typedef struct cardano_mir_to_stake_creds_cert_kvp_t
     cardano_object_t      base;
     cardano_credential_t* key;
     uint64_t              value;
+    bool                  negative;
 } cardano_mir_to_stake_creds_cert_kvp_t;
 
 /* STATIC FUNCTIONS **********************************************************/
@@ -269,7 +270,12 @@ cardano_mir_to_stake_creds_cert_from_cbor(cardano_cbor_reader_t* reader, cardano
       return result;
     }
 
-    result = cardano_cbor_reader_read_uint(reader, &value);
+    result              = cardano_cbor_reader_peek_state(reader, &state);
+    const bool negative = state == CARDANO_CBOR_READER_STATE_NEGATIVE_INTEGER;
+    if (result == CARDANO_SUCCESS)
+    {
+      result = negative ? cardano_cbor_reader_read_negative_int(reader, &value) : cardano_cbor_reader_read_uint(reader, &value);
+    }
 
     if (result != CARDANO_SUCCESS)
     {
@@ -293,6 +299,7 @@ cardano_mir_to_stake_creds_cert_from_cbor(cardano_cbor_reader_t* reader, cardano
     kvp->base.deallocator   = cardano_mir_to_stake_creds_cert_kvp_deallocate;
     kvp->key                = key;
     kvp->value              = value;
+    kvp->negative           = negative;
 
     const size_t old_size = cardano_array_get_size(map->array);
     const size_t new_size = cardano_array_push(map->array, (cardano_object_t*)((void*)kvp));
@@ -379,7 +386,7 @@ cardano_mir_to_stake_creds_cert_to_cbor(const cardano_mir_to_stake_creds_cert_t*
       return result;
     }
 
-    result = cardano_cbor_writer_write_uint(writer, kvp_data->value);
+    result = kvp_data->negative ? cardano_cbor_writer_write_negative_int(writer, kvp_data->value) : cardano_cbor_writer_write_uint(writer, kvp_data->value);
 
     if (result != CARDANO_SUCCESS)
     {
@@ -444,8 +451,24 @@ cardano_mir_to_stake_creds_cert_to_cip116_json(
     }
 
     cardano_json_writer_write_property_name(writer, "value", 5);
-    char         amount_str[128] = { 0 };
-    const size_t str_size        = cardano_safe_uint64_to_string(kvp_data->value, amount_str, sizeof(amount_str));
+    char   amount_str[128] = { 0 };
+    size_t str_size        = 0U;
+
+    if (!kvp_data->negative)
+    {
+      str_size = cardano_safe_uint64_to_string(kvp_data->value, amount_str, sizeof(amount_str));
+    }
+    else if (kvp_data->value == UINT64_MAX)
+    {
+      static const char minimum[] = "-18446744073709551616";
+      cardano_safe_memcpy(amount_str, sizeof(amount_str), minimum, sizeof(minimum));
+      str_size = sizeof(minimum) - 1U;
+    }
+    else
+    {
+      amount_str[0] = '-';
+      str_size      = 1U + cardano_safe_uint64_to_string(kvp_data->value + 1U, &amount_str[1], sizeof(amount_str) - 1U);
+    }
 
     cardano_json_writer_write_string(writer, amount_str, str_size);
     cardano_json_writer_write_end_object(writer);
@@ -500,11 +523,20 @@ cardano_mir_to_stake_creds_cert_get_size(const cardano_mir_to_stake_creds_cert_t
   return cardano_array_get_size(mir_to_stake_creds_cert->array);
 }
 
-cardano_error_t
-cardano_mir_to_stake_creds_cert_insert(
+/**
+ * \brief Inserts an exact CBOR integer argument and its sign.
+ * \param[in,out] mir_to_stake_creds_cert Destination map.
+ * \param[in] credential Credential retained on success.
+ * \param[in] amount Unsigned CBOR argument.
+ * \param[in] negative Whether the value is -1-amount rather than amount.
+ * \return A native status; no references are retained on failure.
+ */
+static cardano_error_t
+insert_delta_argument(
   cardano_mir_to_stake_creds_cert_t* mir_to_stake_creds_cert,
   cardano_credential_t*              credential,
-  uint64_t                           amount)
+  uint64_t                           amount,
+  bool                               negative)
 {
   if (mir_to_stake_creds_cert == NULL)
   {
@@ -528,6 +560,7 @@ cardano_mir_to_stake_creds_cert_insert(
   kvp->base.deallocator   = cardano_mir_to_stake_creds_cert_kvp_deallocate;
   kvp->key                = credential;
   kvp->value              = amount;
+  kvp->negative           = negative;
 
   cardano_credential_ref(credential);
 
@@ -543,6 +576,72 @@ cardano_mir_to_stake_creds_cert_insert(
   cardano_array_sort(mir_to_stake_creds_cert->array, compare_by_credential, NULL);
 
   return CARDANO_SUCCESS;
+}
+
+cardano_error_t
+cardano_mir_to_stake_creds_cert_insert(cardano_mir_to_stake_creds_cert_t* cert, cardano_credential_t* credential, uint64_t amount)
+{
+  return insert_delta_argument(cert, credential, amount, false);
+}
+
+cardano_error_t
+cardano_mir_to_stake_creds_cert_insert_delta(
+  cardano_mir_to_stake_creds_cert_t* cert,
+  cardano_credential_t*              credential,
+  const cardano_bigint_t*            delta)
+{
+  if (delta == NULL)
+  {
+    return CARDANO_ERROR_POINTER_IS_NULL;
+  }
+
+  const bool     negative = cardano_bigint_signum(delta) < 0;
+  const size_t   bits     = cardano_bigint_bit_length(delta);
+  const uint64_t value    = cardano_bigint_to_unsigned_int(delta);
+
+  if ((bits > 64U) && !(negative && (bits == 65U) && (value == 0U)))
+  {
+    return CARDANO_ERROR_INTEGER_OVERFLOW;
+  }
+
+  if (negative)
+  {
+    return insert_delta_argument(cert, credential, value - 1U, true);
+  }
+
+  return insert_delta_argument(cert, credential, value, false);
+}
+
+cardano_error_t
+cardano_mir_to_stake_creds_cert_get_delta_at(
+  const cardano_mir_to_stake_creds_cert_t* cert,
+  size_t                                   index,
+  cardano_bigint_t**                       delta)
+{
+  if ((cert == NULL) || (delta == NULL))
+  {
+    return CARDANO_ERROR_POINTER_IS_NULL;
+  }
+
+  *delta = NULL;
+
+  if (index >= cardano_array_get_size(cert->array))
+  {
+    return CARDANO_ERROR_INDEX_OUT_OF_BOUNDS;
+  }
+
+  cardano_object_t*                            object = cardano_array_get(cert->array, index);
+  const cardano_mir_to_stake_creds_cert_kvp_t* kvp    = (const cardano_mir_to_stake_creds_cert_kvp_t*)((const void*)object);
+  const cardano_error_t                        result = cardano_bigint_from_unsigned_int(kvp->value, delta);
+
+  if ((result == CARDANO_SUCCESS) && kvp->negative)
+  {
+    cardano_bigint_not(*delta, *delta);
+  }
+
+  cardano_object_unref(&object);
+
+  return result;
 }
 
 cardano_error_t
@@ -604,6 +703,13 @@ cardano_mir_to_stake_creds_cert_get_value_at(
 
   cardano_mir_to_stake_creds_cert_kvp_t* kvp = (cardano_mir_to_stake_creds_cert_kvp_t*)((void*)object);
 
+  if (kvp->negative)
+  {
+    cardano_object_unref(&object);
+
+    return CARDANO_ERROR_INTEGER_OVERFLOW;
+  }
+
   *amount = kvp->value;
 
   cardano_object_unref(&object);
@@ -641,6 +747,13 @@ cardano_mir_to_stake_creds_cert_get_key_value_at(
   cardano_object_t* object = cardano_array_get(mir_to_stake_creds_cert->array, index);
 
   cardano_mir_to_stake_creds_cert_kvp_t* kvp = (cardano_mir_to_stake_creds_cert_kvp_t*)((void*)object);
+
+  if (kvp->negative)
+  {
+    cardano_object_unref(&object);
+
+    return CARDANO_ERROR_INTEGER_OVERFLOW;
+  }
 
   cardano_credential_ref(kvp->key);
 
@@ -733,6 +846,7 @@ cardano_mir_to_stake_creds_cert_kvp_deep_clone(const cardano_mir_to_stake_creds_
   copy->base.deallocator   = source->base.deallocator;
   copy->base.last_error[0] = '\0';
   copy->key                = NULL;
+  copy->negative           = source->negative;
   copy->value              = source->value;
 
   if (source->key != NULL)

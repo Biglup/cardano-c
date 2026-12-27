@@ -51,7 +51,6 @@ static const char* REDEEMER9_CBOR = "840001d8799f0102030405ff821821182c";
 static const char* CBOR_GUARDING                       = "a282000082d8799f0102030405ff821821182c82060082d8799f0102030405ff8218371842";
 static const char* REDEEMER_SPEND_ZERO_OTHER_DATA_CBOR = "840000d8799f0102ff8218371842";
 static const char* REDEEMER_GUARDING_CBOR              = "840600d8799f0102030405ff8218371842";
-static const char* REDEEMER_INDEX_ABOVE_UINT32         = "84001b0000000100000000d8799f0102030405ff821821182c";
 
 static const char* CBOR_LEGACY_WITH_VOTE      = "82840000d8799f0102030405ff821821182c840400d8799f0102030405ff8218371842";
 static const char* CBOR_MAP_SPEND_AND_VOTE    = "a282000082d8799f0102030405ff821821182c82040082d8799f0102030405ff8218371842";
@@ -450,31 +449,25 @@ TEST(cardano_redeemer_list_to_cbor, canDeserializeAndReserializeSpendAndVoteMap)
   free(actual_cbor);
 }
 
-TEST(cardano_redeemer_list_to_cbor, returnsErrorIfIndexExceedsUint32)
+TEST(cardano_redeemer_list_from_cbor, checksUint32IndexBoundaryInMap)
 {
-  // Arrange
-  cardano_redeemer_list_t* redeemer_list = nullptr;
-  cardano_cbor_writer_t*   writer        = cardano_cbor_writer_new();
-
-  cardano_error_t error = cardano_redeemer_list_new(&redeemer_list);
-
-  EXPECT_EQ(error, CARDANO_SUCCESS);
-
-  cardano_redeemer_t* redeemer = new_default_redeemer(REDEEMER_INDEX_ABOVE_UINT32);
-
-  EXPECT_EQ(cardano_redeemer_list_add(redeemer_list, redeemer), CARDANO_SUCCESS);
-
-  cardano_redeemer_unref(&redeemer);
-
-  // Act
-  error = cardano_redeemer_list_to_cbor(redeemer_list, writer);
-
-  // Assert
-  EXPECT_EQ(error, CARDANO_ERROR_INVALID_ARGUMENT);
-
-  // Cleanup
-  cardano_redeemer_list_unref(&redeemer_list);
-  cardano_cbor_writer_unref(&writer);
+  const char* encodings[] = { "a182001b00000000ffffffff8200820000", "a182001b00000001000000008200820000" };
+  for (size_t i = 0; i < 2U; ++i)
+  {
+    cardano_cbor_reader_t*   reader    = cardano_cbor_reader_from_hex(encodings[i], strlen(encodings[i]));
+    cardano_redeemer_list_t* redeemers = nullptr;
+    EXPECT_EQ(cardano_redeemer_list_from_cbor(reader, &redeemers), i == 0U ? CARDANO_SUCCESS : CARDANO_ERROR_INVALID_ARGUMENT);
+    if (i == 0U)
+    {
+      EXPECT_EQ(cardano_redeemer_list_get_length(redeemers), 1U);
+    }
+    else
+    {
+      EXPECT_EQ(redeemers, nullptr);
+    }
+    cardano_redeemer_list_unref(&redeemers);
+    cardano_cbor_reader_unref(&reader);
+  }
 }
 
 TEST(cardano_redeemer_list_to_cbor, returnsErrorIfTwoRedeemersShareTagAndIndex)

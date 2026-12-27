@@ -4972,9 +4972,9 @@
         "cbor": "825826412813b99a80cfb4024374bd0f502959485aa56e0648564ff805f2e51bbcd9819561bddc66141a02faf080"
       },
       "expected": {
-        "cbor": "a2005826412813b99a80cfb4024374bd0f502959485aa56e0648564ff805f2e51b8cd9819561bddc6614011a02faf080",
+        "cbor": "a2005826412813b99a80cfb4024374bd0f502959485aa56e0648564ff805f2e51bbcd9819561bddc6614011a02faf080",
         "inspection": {
-          "address": "addr1gy5p8wv6sr8mgqjrwj7s75pft9y94ftwqey9vnlcqhew2xuvmxqe2cdam3npgxncrcd",
+          "address": "addr1gy5p8wv6sr8mgqjrwj7s75pft9y94ftwqey9vnlcqhew2xaumxqe2cdam3npgv60hqa",
           "amount": {
             "coin": "50000000"
           }

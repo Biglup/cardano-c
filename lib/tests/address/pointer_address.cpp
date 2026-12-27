@@ -969,3 +969,59 @@ TEST(cardano_pointer_address_from_credentials, releasesStateWhenEncodingAllocati
   EXPECT_EQ(cardano_credential_refcount(credential), 1U);
   cardano_credential_unref(&credential);
 }
+
+TEST(cardano_pointer_address_from_credentials, preservesFullWidthCoordinates)
+{
+  const byte_t          hash[28]   = { 0 };
+  const uint64_t        values[]   = { UINT32_MAX, UINT64_C(4294967296), INT64_MAX, UINT64_MAX };
+  cardano_credential_t* credential = NULL;
+  ASSERT_EQ(cardano_credential_from_hash_bytes(hash, sizeof(hash), CARDANO_CREDENTIAL_TYPE_KEY_HASH, &credential), CARDANO_SUCCESS);
+  for (const uint64_t value: values)
+  {
+    cardano_pointer_address_t* pointer     = NULL;
+    cardano_pointer_address_t* restored    = NULL;
+    cardano_stake_pointer_t    coordinates = { value, value, value };
+    ASSERT_EQ(cardano_pointer_address_from_credentials(CARDANO_NETWORK_ID_MAIN_NET, credential, coordinates, &pointer), CARDANO_SUCCESS);
+    cardano_address_t* address = cardano_pointer_address_to_address(pointer);
+    ASSERT_NE(address, nullptr);
+    ASSERT_EQ(cardano_pointer_address_from_bytes(cardano_address_get_bytes(address), cardano_address_get_bytes_size(address), &restored), CARDANO_SUCCESS);
+    cardano_stake_pointer_t actual = { 0 };
+    ASSERT_EQ(cardano_pointer_address_get_stake_pointer(restored, &actual), CARDANO_SUCCESS);
+    EXPECT_EQ(actual.slot, value);
+    EXPECT_EQ(actual.tx_index, value);
+    EXPECT_EQ(actual.cert_index, value);
+    if (value == UINT64_MAX)
+    {
+      const byte_t encoded[] = { 0x81, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f };
+      ASSERT_EQ(cardano_address_get_bytes_size(address), 59U);
+      for (size_t i = 0; i < 3U; ++i)
+      {
+        EXPECT_EQ(memcmp(cardano_address_get_bytes(address) + 29U + 10U * i, encoded, sizeof(encoded)), 0);
+      }
+    }
+    cardano_pointer_address_unref(&restored);
+    cardano_address_unref(&address);
+    cardano_pointer_address_unref(&pointer);
+  }
+  cardano_credential_unref(&credential);
+}
+
+TEST(cardano_pointer_address_from_bytes, rejectsOverflowTruncationAndTrailingBytes)
+{
+  const std::vector<std::vector<byte_t>> tails = {
+    { 0x82, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0, 0, 0 },
+    { 0x80 },
+    { 0, 0 },
+    { 0, 0, 0, 0 }
+  };
+  for (const auto& tail: tails)
+  {
+    std::vector<byte_t> bytes(29, 0);
+    bytes[0] = 0x41;
+    bytes.insert(bytes.end(), tail.begin(), tail.end());
+    cardano_pointer_address_t* pointer = NULL;
+    EXPECT_EQ(cardano_pointer_address_from_bytes(bytes.data(), bytes.size(), &pointer), CARDANO_ERROR_INVALID_ADDRESS_FORMAT);
+    EXPECT_EQ(pointer, nullptr);
+    cardano_pointer_address_unref(&pointer);
+  }
+}
