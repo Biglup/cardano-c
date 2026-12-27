@@ -2634,6 +2634,48 @@ TEST(cardano_software_secure_key_handler_new_with_bip39_passphrase, rejectsAnEnv
     EXPECT_EQ(cardano_software_secure_key_handler_deserialize(bytes, size, get_passphrase, &restored), CARDANO_ERROR_DECODING);
     EXPECT_EQ(restored, nullptr);
 
+    // The same envelope labelled as an Ed25519 key.
+    bytes[4]                        = 1;
+    bytes[5]                        = (byte_t)CARDANO_SECURE_KEY_HANDLER_TYPE_ED25519;
+    const uint32_t ed25519_checksum = cardano_checksum_crc32(bytes, size - 4U);
+    for (size_t i = 0U; i < 4U; ++i)
+    {
+      bytes[size - 4U + i] = static_cast<byte_t>(ed25519_checksum >> (24U - (8U * i)));
+    }
+    if (root_backed)
+    {
+      EXPECT_EQ(cardano_software_secure_key_handler_deserialize(bytes, size, get_passphrase, &restored), CARDANO_ERROR_DECODING);
+      EXPECT_EQ(restored, nullptr);
+    }
+
+    cardano_secure_key_handler_unref(&restored);
+    cardano_buffer_unref(&envelope);
+    cardano_secure_key_handler_unref(&handler);
+  }
+}
+
+TEST(cardano_software_secure_key_handler_new, rejectsEntropyOfTheSizeOfARootKey)
+{
+  const byte_t entropy[97] = { 7 };
+
+  for (const size_t size: { 16U, 32U, 64U, 95U, 96U, 97U })
+  {
+    cardano_secure_key_handler_t* handler  = nullptr;
+    cardano_secure_key_handler_t* restored = nullptr;
+    cardano_buffer_t*             envelope = nullptr;
+    const cardano_error_t         error    = cardano_software_secure_key_handler_new(entropy, size, (const byte_t*)PASSWORD, strlen(PASSWORD), get_passphrase, &handler);
+
+    if (size == 96U)
+    {
+      EXPECT_EQ(error, CARDANO_ERROR_INVALID_ARGUMENT);
+      EXPECT_EQ(handler, nullptr);
+      continue;
+    }
+
+    ASSERT_EQ(error, CARDANO_SUCCESS) << size;
+    ASSERT_EQ(cardano_secure_key_handler_serialize(handler, &envelope), CARDANO_SUCCESS);
+    EXPECT_EQ(cardano_software_secure_key_handler_deserialize(cardano_buffer_get_data(envelope), cardano_buffer_get_size(envelope), get_passphrase, &restored), CARDANO_SUCCESS) << size;
+
     cardano_secure_key_handler_unref(&restored);
     cardano_buffer_unref(&envelope);
     cardano_secure_key_handler_unref(&handler);

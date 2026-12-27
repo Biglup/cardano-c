@@ -350,6 +350,12 @@ TEST(cardano_script_evaluate, countsBuiltinArgumentsTowardsTheDepthLimit)
   expect_success_with_encoding(nested_builtin_result(1000), CARDANO_ERROR_INVALID_ARGUMENT);
 }
 
+TEST(cardano_script_evaluate, encodesLargeSharedIntegers)
+{
+  // 32 copies of a 6000-word integer, about 1.8 MB of output.
+  expect_success_with_encoding(shared_result(5, "[[(builtin byteStringToInteger) (con bool True)] (con bytestring #01" + std::string(95998, 'a') + ")]"), CARDANO_SUCCESS);
+}
+
 TEST(cardano_script_evaluate, failsScriptsTheLedgerDoesNotRun)
 {
   // (delay <free variable 5>)

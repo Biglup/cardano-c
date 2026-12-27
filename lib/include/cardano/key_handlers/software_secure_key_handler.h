@@ -89,7 +89,8 @@ typedef int32_t (*cardano_get_passphrase_func_t)(byte_t* buffer, size_t buffer_l
  *
  * \param entropy_bytes A pointer to a buffer containing entropy bytes used to generate cryptographic key material.
  *                      This entropy should be high-quality and random.
- * \param entropy_bytes_len The length of the `entropy_bytes` buffer.
+ * \param entropy_bytes_len The length of the `entropy_bytes` buffer. BIP39 entropy is 16 to 32 bytes; 96 bytes is rejected
+ *                          because it is the size of a root key.
  * \param get_passphrase A callback function used to securely retrieve the passphrase during cryptographic operations.
  * \param passphrase A pointer to the buffer containing the passphrase, which will be used to encrypt the entropy.
  * \param passphrase_len The length of the `passphrase` buffer.

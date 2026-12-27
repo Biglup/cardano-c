@@ -54,9 +54,13 @@ typedef struct cardano_script_evaluation_t cardano_script_evaluation_t;
  * and protocol version, is reported as CARDANO_SCRIPT_EVALUATION_ERROR with nothing spent,
  * because the ledger fails it without running it.
  *
- * Decoding a nested script and encoding a nested result recurse on the C stack, up to 4096
- * levels. Threads that handle untrusted scripts need a stack of at least 2 MB; the default of
- * secondary threads can be smaller, for example 512 KB on macOS.
+ * Deeply nested scripts, data constants, arguments and results recurse on the C stack. Terms may
+ * nest 4096 levels and data 8192 levels, also combined. Threads that handle untrusted scripts or
+ * arguments need a stack of at least 4 MB in optimized builds; the default of secondary threads
+ * can be smaller, for example 512 KB on macOS.
+ *
+ * An evaluation may use at most 512 MB of memory. A script that needs more fails with
+ * CARDANO_ERROR_MEMORY_ALLOCATION_FAILED even when its budget is not exhausted.
  *
  * \param[in] script_bytes Borrowed CBOR-wrapped flat program.
  * \param[in] script_size Script byte count.

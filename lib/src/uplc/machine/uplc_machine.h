@@ -154,7 +154,7 @@ cardano_uplc_int_evaluate_with_costs(
  * Behaves as \ref cardano_uplc_int_evaluate_with_costs, but on success \p out
  * carries the final machine value and a NULL result term. All the work it does is
  * paid for by the budget, so a script cannot make the host fail through the shape
- * of its result.
+ * of its result. Only the byte ceiling of the arena can stop it earlier.
  *
  * \param[in] arena The arena that owns \p program and the final value.
  * \param[in] program The decoded program to evaluate.
