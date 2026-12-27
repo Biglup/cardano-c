@@ -27,6 +27,7 @@
 #include "../src/allocators.h"
 
 #include <cardano/crypto/bip32_private_key.h>
+#include <cardano/crypto/crc32.h>
 #include <cardano/key_handlers/secure_key_handler_impl.h>
 #include <cardano/key_handlers/software_secure_key_handler.h>
 
@@ -2599,6 +2600,44 @@ TEST(cardano_software_secure_key_handler_new_with_bip39_passphrase, emptyDerivat
   EXPECT_EQ(memcmp(cardano_buffer_get_data(buffer), serialized, cardano_buffer_get_size(buffer)), 0);
   cardano_buffer_unref(&buffer);
   cardano_secure_key_handler_unref(&handler);
+}
+
+TEST(cardano_software_secure_key_handler_new_with_bip39_passphrase, rejectsAnEnvelopeRelabelledAsTheOtherVersion)
+{
+  const byte_t entropy[32] = { 7 };
+
+  for (const bool root_backed: { true, false })
+  {
+    cardano_secure_key_handler_t* handler = nullptr;
+    ASSERT_EQ(
+      root_backed
+        ? cardano_software_secure_key_handler_new_with_bip39_passphrase(entropy, sizeof(entropy), (const byte_t*)"test", 4, (const byte_t*)PASSWORD, strlen(PASSWORD), get_passphrase, &handler)
+        : cardano_software_secure_key_handler_new(entropy, sizeof(entropy), (const byte_t*)PASSWORD, strlen(PASSWORD), get_passphrase, &handler),
+      CARDANO_SUCCESS);
+
+    cardano_buffer_t* envelope = nullptr;
+    ASSERT_EQ(cardano_secure_key_handler_serialize(handler, &envelope), CARDANO_SUCCESS);
+
+    // Change the version and repair the checksum, which is the last four bytes.
+    byte_t*      bytes = cardano_buffer_get_data(envelope);
+    const size_t size  = cardano_buffer_get_size(envelope);
+    ASSERT_EQ(bytes[4], root_backed ? 2 : 1);
+    bytes[4] = root_backed ? 1 : 2;
+
+    const uint32_t checksum = cardano_checksum_crc32(bytes, size - 4U);
+    for (size_t i = 0U; i < 4U; ++i)
+    {
+      bytes[size - 4U + i] = static_cast<byte_t>(checksum >> (24U - (8U * i)));
+    }
+
+    cardano_secure_key_handler_t* restored = nullptr;
+    EXPECT_EQ(cardano_software_secure_key_handler_deserialize(bytes, size, get_passphrase, &restored), CARDANO_ERROR_DECODING);
+    EXPECT_EQ(restored, nullptr);
+
+    cardano_secure_key_handler_unref(&restored);
+    cardano_buffer_unref(&envelope);
+    cardano_secure_key_handler_unref(&handler);
+  }
 }
 
 TEST(cardano_software_secure_key_handler_new_with_bip39_passphrase, validatesInputsAndRollsBackAllocationFailures)

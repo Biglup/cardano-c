@@ -50,6 +50,14 @@ typedef struct cardano_script_evaluation_t cardano_script_evaluation_t;
  * successful evaluation does not establish transaction validity. For Plutus V3 and V4
  * the ledger also requires the result to be the unit constant, which is not checked here.
  *
+ * A script that is not closed, or whose Plutus Core version is not available for the language
+ * and protocol version, is reported as CARDANO_SCRIPT_EVALUATION_ERROR with nothing spent,
+ * because the ledger fails it without running it.
+ *
+ * Decoding a nested script and encoding a nested result recurse on the C stack, up to 4096
+ * levels. Threads that handle untrusted scripts need a stack of at least 2 MB; the default of
+ * secondary threads can be smaller, for example 512 KB on macOS.
+ *
  * \param[in] script_bytes Borrowed CBOR-wrapped flat program.
  * \param[in] script_size Script byte count.
  * \param[in] language Plutus V1 through V4.
@@ -101,7 +109,8 @@ CARDANO_EXPORT cardano_error_t cardano_script_evaluation_get_spent(
  * \brief Encodes the result as CBOR, preserving the input program version.
  *
  * The result is expanded into a term on each call. A small script can produce a value whose term is
- * exponentially larger, so the expansion is limited to 4096 levels and about one million nodes.
+ * exponentially larger, so the expansion is limited to 4096 levels and 1048576 units. A term or data node
+ * counts one unit, and a constant also counts its size in 8-byte words.
  *
  * \param[in] evaluation Borrowed result.
  * \param[out] cbor Owned buffer on success; NULL on failure.

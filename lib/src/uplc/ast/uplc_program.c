@@ -39,6 +39,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* CONSTANTS *****************************************************************/
+
+/**
+ * \brief The protocol major version of the Dijkstra era.
+ */
+// cppcheck-suppress misra-c2012-8.9; Reason: file-scope constant data grouped with the module
+static const uint64_t PRV_DIJKSTRA_PROTOCOL_MAJOR = 12U;
+
 /* STATIC FUNCTIONS **********************************************************/
 
 /**
@@ -275,6 +283,24 @@ cardano_uplc_program_to_cbor(
   cardano_buffer_unref(&flat);
 
   return result;
+}
+
+bool
+cardano_uplc_int_program_can_run(
+  const cardano_uplc_program_t* program,
+  cardano_uplc_lang_version_t   language,
+  uint64_t                      protocol_major)
+{
+  if ((program == NULL) || (program->term == NULL))
+  {
+    return false;
+  }
+
+  const cardano_uplc_scope_check_mode_t mode = (protocol_major < PRV_DIJKSTRA_PROTOCOL_MAJOR)
+    ? CARDANO_UPLC_SCOPE_CHECK_NO_CASE_CONSTR
+    : CARDANO_UPLC_SCOPE_CHECK_FULL;
+
+  return cardano_uplc_plc_version_available(language, protocol_major, program->version_major, program->version_minor, program->version_patch) && cardano_uplc_term_is_closed(program->term, mode);
 }
 
 cardano_error_t

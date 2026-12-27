@@ -133,6 +133,29 @@ cardano_uplc_program_from_ledger_script(
   const cardano_uplc_program_t** program);
 
 /**
+ * \brief Returns whether the ledger would start evaluating a deserialised script.
+ *
+ * Mirrors the checks of \c mkTermToEvaluate
+ * (plutus-ledger-api/src/PlutusLedgerApi/Common/Eval.hs): the Plutus Core version of
+ * the program must be available (\ref cardano_uplc_plc_version_available) and its term
+ * must be closed. Below the Dijkstra protocol version the ledger's scope check does
+ * not visit the subterms of \c constr and \c case; from Dijkstra on it visits every
+ * subterm. A script that fails a check fails phase-2 validation without being
+ * evaluated. Data arguments are closed, so the check may run before they are applied.
+ *
+ * \param[in] program The deserialised script, or NULL.
+ * \param[in] language The Plutus language of the script.
+ * \param[in] protocol_major The major protocol version the script is used under.
+ *
+ * \return \c true when the script can be evaluated, \c false otherwise.
+ */
+bool
+cardano_uplc_int_program_can_run(
+  const cardano_uplc_program_t* program,
+  cardano_uplc_lang_version_t   language,
+  uint64_t                      protocol_major);
+
+/**
  * \brief Flat-encodes a program into a newly allocated byte buffer.
  *
  * The exact inverse of \ref cardano_uplc_flat_decode_program. The three version

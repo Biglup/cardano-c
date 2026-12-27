@@ -1428,21 +1428,23 @@ charge_discharge(discharge_context_t* context, const size_t size)
  * \brief Charges a constant and everything nested in it against the size allowance.
  *
  * The ex-mem size is not used for containers because it counts empty containers
- * as zero. The walk stops as soon as the allowance is exhausted.
+ * as zero, nor for data because it is memoized in the nodes and saturates only at
+ * the largest integer. The walk stops as soon as the allowance is exhausted.
  *
  * \param[in,out] context The discharge state.
  * \param[in] constant The constant to charge.
  *
- * \return \c true when the constant fits, \c false when the allowance is exhausted.
+ * \return \ref CARDANO_SUCCESS when the constant fits, \ref CARDANO_ERROR_ILLEGAL_STATE
+ *         when the allowance is exhausted, or \ref CARDANO_ERROR_MEMORY_ALLOCATION_FAILED.
  */
-static bool
+static cardano_error_t
 charge_constant(discharge_context_t* context, const cardano_uplc_constant_t* constant)
 {
-  bool fits = charge_discharge(context, (size_t)1);
+  cardano_error_t result = charge_discharge(context, (size_t)1) ? CARDANO_SUCCESS : CARDANO_ERROR_ILLEGAL_STATE;
 
-  if (constant == NULL)
+  if ((constant == NULL) || (result != CARDANO_SUCCESS))
   {
-    return fits;
+    return result;
   }
 
   switch (constant->kind)
@@ -1453,42 +1455,45 @@ charge_constant(discharge_context_t* context, const cardano_uplc_constant_t* con
     {
       size_t i = (size_t)0;
 
-      for (i = (size_t)0; fits && (i < constant->as.list.count); ++i)
+      for (i = (size_t)0; (result == CARDANO_SUCCESS) && (i < constant->as.list.count); ++i)
       {
         // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
-        fits = charge_constant(context, constant->as.list.items[i]);
+        result = charge_constant(context, constant->as.list.items[i]);
       }
 
       break;
     }
     case CARDANO_UPLC_TYPE_PAIR:
     {
-      if (fits)
+      // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
+      result = charge_constant(context, constant->as.pair.fst);
+
+      if (result == CARDANO_SUCCESS)
       {
         // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
-        fits = charge_constant(context, constant->as.pair.fst);
+        result = charge_constant(context, constant->as.pair.snd);
       }
 
-      if (fits)
-      {
-        // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
-        fits = charge_constant(context, constant->as.pair.snd);
-      }
+      break;
+    }
+    case CARDANO_UPLC_TYPE_DATA:
+    {
+      result = cardano_uplc_int_data_charge_size(constant->as.data, &context->remaining);
 
       break;
     }
     default:
     {
-      if (fits)
+      if (!charge_discharge(context, (size_t)cardano_uplc_constant_ex_mem(constant, true)))
       {
-        fits = charge_discharge(context, (size_t)cardano_uplc_constant_ex_mem(constant, true));
+        result = CARDANO_ERROR_ILLEGAL_STATE;
       }
 
       break;
     }
   }
 
-  return fits;
+  return result;
 }
 
 static cardano_error_t
@@ -1762,9 +1767,11 @@ with_env(
 
     case CARDANO_UPLC_TERM_CONSTANT:
     {
-      if (!charge_constant(context, term->as.constant))
+      error = charge_constant(context, term->as.constant);
+
+      if (error != CARDANO_SUCCESS)
       {
-        return CARDANO_ERROR_ILLEGAL_STATE;
+        return error;
       }
 
       *out = term;
@@ -1819,9 +1826,11 @@ discharge_value(
     {
       cardano_uplc_term_t* result = NULL;
 
-      if (!charge_constant(context, value->as.constant))
+      error = charge_constant(context, value->as.constant);
+
+      if (error != CARDANO_SUCCESS)
       {
-        return CARDANO_ERROR_ILLEGAL_STATE;
+        return error;
       }
 
       error = cardano_uplc_term_new_constant(context->arena, value->as.constant, &result);
@@ -1881,6 +1890,13 @@ discharge_value(
       cardano_uplc_term_t*       builtin_term = NULL;
       const cardano_uplc_term_t* term         = NULL;
       size_t                     i            = (size_t)0;
+      const size_t               spine        = value->as.builtin.forces + value->as.builtin.arg_count;
+
+      // The forces and arguments nest: every one of them adds a level to the rebuilt term.
+      if ((spine > (size_t)PRV_DISCHARGE_MAX_DEPTH) || ((depth + spine) > (size_t)PRV_DISCHARGE_MAX_DEPTH) || !charge_discharge(context, spine))
+      {
+        return CARDANO_ERROR_ILLEGAL_STATE;
+      }
 
       error = cardano_uplc_term_new_builtin(context->arena, value->as.builtin.func, &builtin_term);
 
@@ -1911,7 +1927,7 @@ discharge_value(
         cardano_uplc_term_t*       apply    = NULL;
 
         // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
-        error = discharge_value(context, depth + (size_t)1, value->as.builtin.args[i], &arg_term);
+        error = discharge_value(context, depth + (value->as.builtin.arg_count - i), value->as.builtin.args[i], &arg_term);
 
         if (error != CARDANO_SUCCESS)
         {

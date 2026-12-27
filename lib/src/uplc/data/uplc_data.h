@@ -311,6 +311,25 @@ int64_t
 cardano_uplc_data_node_count(const cardano_uplc_data_t* data);
 
 /**
+ * \brief Charges every node of a data tree against a size allowance.
+ *
+ * A node counts one unit and an integer or byte string also counts its size in
+ * 8-byte words. A shared node is charged at every occurrence, as it is written. The
+ * walk stops as soon as the allowance is exhausted, so its cost is bounded by the
+ * allowance and not by the size of the tree. Unlike
+ * \ref cardano_uplc_data_node_ex_mem it does not write to the nodes.
+ *
+ * \param[in] data The data tree, or NULL, which is not charged.
+ * \param[in,out] remaining The allowance left. Must not be NULL.
+ *
+ * \return \ref CARDANO_SUCCESS when the tree fits, \ref CARDANO_ERROR_ILLEGAL_STATE
+ *         when the allowance is exhausted, \ref CARDANO_ERROR_POINTER_IS_NULL if
+ *         \p remaining is NULL, or \ref CARDANO_ERROR_MEMORY_ALLOCATION_FAILED.
+ */
+cardano_error_t
+cardano_uplc_int_data_charge_size(const cardano_uplc_data_t* data, size_t* remaining);
+
+/**
  * \brief Parses CBOR bytes into an arena data tree with no per-node caching.
  *
  * Decodes \p bytes as one Plutus-data item directly into arena nodes, matching the

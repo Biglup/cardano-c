@@ -1778,28 +1778,6 @@ deserialise_script(
 }
 
 /**
- * \brief Returns whether a script is closed, as the ledger checks before evaluating it.
- *
- * Below the Dijkstra protocol version the ledger's scope check does not visit the
- * subterms of \c constr and \c case; from Dijkstra on it visits every subterm. A
- * script that is not closed fails phase-2 validation without being evaluated.
- *
- * \param[in] program The deserialised script.
- * \param[in] protocol_major The protocol major version.
- *
- * \return \c true when the script passes the scope check, \c false otherwise.
- */
-static bool
-script_is_closed(const cardano_uplc_program_t* program, const uint64_t protocol_major)
-{
-  const cardano_uplc_scope_check_mode_t mode = (protocol_major < PRV_DIJKSTRA_PROTOCOL_MAJOR)
-    ? CARDANO_UPLC_SCOPE_CHECK_NO_CASE_CONSTR
-    : CARDANO_UPLC_SCOPE_CHECK_FULL;
-
-  return cardano_uplc_term_is_closed(program->term, mode);
-}
-
-/**
  * \brief Returns whether the result of a script is accepted.
  *
  * A Plutus V3 or V4 script only succeeds when it evaluates to the unit constant;
@@ -2006,15 +1984,7 @@ eval_redeemer(
 
   if (result == CARDANO_SUCCESS)
   {
-    if (!cardano_uplc_plc_version_available(uplc_lang_version(script.version), ctx->protocol_major, program->version_major, program->version_minor, program->version_patch))
-    {
-      *out_outcome = PRV_REDEEMER_SCRIPT_FAILED;
-    }
-  }
-
-  if ((result == CARDANO_SUCCESS) && (*out_outcome == PRV_REDEEMER_SUCCEEDED))
-  {
-    if (!script_is_closed(program, ctx->protocol_major))
+    if (!cardano_uplc_int_program_can_run(program, uplc_lang_version(script.version), ctx->protocol_major))
     {
       *out_outcome = PRV_REDEEMER_SCRIPT_FAILED;
     }

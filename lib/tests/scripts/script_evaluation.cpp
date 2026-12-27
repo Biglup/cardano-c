@@ -28,6 +28,7 @@
 #include <cardano/cardano.h>
 #include <gtest/gtest.h>
 #include <string>
+#include <vector>
 
 namespace
 {
@@ -85,6 +86,57 @@ nested_result(int depth)
          "[[(builtin equalsInteger) n] (con integer 0)]] (delay acc)] "
          "(delay [[[self self] [[(builtin subtractInteger) n] (con integer 1)]] (constr 0 acc)])]))))] (con integer " +
     std::to_string(depth) + ")] (con integer 7)])";
+}
+
+// Data of the given depth whose every level is a list holding the previous one twice, inside one more list.
+std::string
+shared_data_result(int depth)
+{
+  std::string body = "[(builtin listData) [[(force (builtin mkCons)) x" + std::to_string(depth) + "] (con (list data) [I 1])]]";
+  for (int i = depth; i > 0; --i)
+  {
+    const std::string previous = "x" + std::to_string(i - 1);
+    body                       = "[(lam x" + std::to_string(i) + " " + body + ") [(builtin listData) [[(force (builtin mkCons)) " + previous + "] [[(force (builtin mkCons)) " + previous + "] (con (list data) [])]]]]";
+  }
+  return "(program 1.1.0 [(lam x0 " + body + ") (con data (I 1))])";
+}
+
+// Nests partially applied builtins: each level adds one force and five applications to the encoded term.
+std::string
+nested_builtin_result(int depth)
+{
+  return "(program 1.1.0 [[[(lam s [s s]) (lam self (lam n (lam acc (force [[[(force (builtin ifThenElse)) "
+         "[[(builtin equalsInteger) n] (con integer 0)]] (delay acc)] "
+         "(delay [[[self self] [[(builtin subtractInteger) n] (con integer 1)]] "
+         "[[[[[(force (builtin chooseData)) acc] (con unit ())] (con unit ())] (con unit ())] (con unit ())]])]))))] (con integer " +
+    std::to_string(depth) + ")] (con integer 7)])";
+}
+
+void
+expect_ledger_failure(const std::vector<byte_t>& script, cardano_plutus_language_version_t language, uint64_t protocol_major)
+{
+  const bool            v3    = language == CARDANO_PLUTUS_LANGUAGE_VERSION_V3;
+  const bool            v2    = language == CARDANO_PLUTUS_LANGUAGE_VERSION_V2;
+  const int64_t*        costs = v3 ? V3_DEFAULT_PARAMS : (v2 ? V2_DEFAULT_PARAMS : V1_DEFAULT_PARAMS);
+  const size_t          count = (v3 ? sizeof(V3_DEFAULT_PARAMS) : (v2 ? sizeof(V2_DEFAULT_PARAMS) : sizeof(V1_DEFAULT_PARAMS))) / sizeof(int64_t);
+  cardano_cost_model_t* model = nullptr;
+  ASSERT_EQ(cardano_cost_model_new(language, costs, count, &model), CARDANO_SUCCESS);
+
+  cardano_script_evaluation_t* result = nullptr;
+  ASSERT_EQ(cardano_script_evaluate(script.data(), script.size(), language, protocol_major, model, nullptr, 1000000000, 1000000000, &result), CARDANO_SUCCESS);
+  EXPECT_EQ(cardano_script_evaluation_get_status(result), CARDANO_SCRIPT_EVALUATION_ERROR);
+
+  int64_t cpu = -1, memory = -1;
+  EXPECT_EQ(cardano_script_evaluation_get_spent(result, &cpu, &memory), CARDANO_SUCCESS);
+  EXPECT_EQ(cpu, 0);
+  EXPECT_EQ(memory, 0);
+
+  cardano_buffer_t* encoded = nullptr;
+  EXPECT_EQ(cardano_script_evaluation_to_cbor(result, &encoded), CARDANO_ERROR_ILLEGAL_STATE);
+  EXPECT_EQ(encoded, nullptr);
+
+  cardano_script_evaluation_unref(&result);
+  cardano_cost_model_unref(&model);
 }
 
 void
@@ -277,6 +329,37 @@ TEST(cardano_script_evaluate, reportsSuccessForResultsThatAreTooDeepToEncode)
 {
   expect_success_with_encoding(nested_result(1000), CARDANO_SUCCESS);
   expect_success_with_encoding(nested_result(5000), CARDANO_ERROR_INVALID_ARGUMENT);
+}
+
+TEST(cardano_script_evaluate, boundsTheEncodingOfSharedData)
+{
+  expect_success_with_encoding(shared_data_result(10), CARDANO_SUCCESS);
+  // 2^18 data nodes fit in the limit of 2^20 units.
+  expect_success_with_encoding(shared_data_result(17), CARDANO_SUCCESS);
+
+  // The number of nodes exceeds the limit, and from depth 61 on also the range of a 64-bit size.
+  for (const int depth: { 20, 40, 61, 62, 63, 64, 90 })
+  {
+    expect_success_with_encoding(shared_data_result(depth), CARDANO_ERROR_INVALID_ARGUMENT);
+  }
+}
+
+TEST(cardano_script_evaluate, countsBuiltinArgumentsTowardsTheDepthLimit)
+{
+  expect_success_with_encoding(nested_builtin_result(500), CARDANO_SUCCESS);
+  expect_success_with_encoding(nested_builtin_result(1000), CARDANO_ERROR_INVALID_ARGUMENT);
+}
+
+TEST(cardano_script_evaluate, failsScriptsTheLedgerDoesNotRun)
+{
+  // (delay <free variable 5>)
+  expect_ledger_failure({ 0x46, 1, 1, 0, 0x10, 5, 1 }, CARDANO_PLUTUS_LANGUAGE_VERSION_V3, 10);
+
+  // Unit under a Plutus Core version that is not available.
+  expect_ledger_failure({ 0x45, 1, 1, 0, 0x49, 0x81 }, CARDANO_PLUTUS_LANGUAGE_VERSION_V1, 10);
+  expect_ledger_failure({ 0x45, 1, 1, 0, 0x49, 0x81 }, CARDANO_PLUTUS_LANGUAGE_VERSION_V2, 10);
+  expect_ledger_failure({ 0x45, 1, 2, 0, 0x49, 0x81 }, CARDANO_PLUTUS_LANGUAGE_VERSION_V3, 11);
+  expect_ledger_failure({ 0x45, 7, 3, 9, 0x49, 0x81 }, CARDANO_PLUTUS_LANGUAGE_VERSION_V3, 10);
 }
 
 TEST(cardano_script_evaluation_to_cbor, isRepeatableAndRollsBackAllocationFailures)

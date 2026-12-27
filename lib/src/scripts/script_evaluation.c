@@ -173,7 +173,12 @@ cardano_script_evaluate(
   cardano_uplc_eval_result_t  outcome = { 0 };
   const cardano_uplc_budget_t budget  = { cpu_budget, memory_budget };
 
-  if (error == CARDANO_SUCCESS)
+  if ((error == CARDANO_SUCCESS) && !cardano_uplc_int_program_can_run(program, (cardano_uplc_lang_version_t)language, protocol_major))
+  {
+    // The ledger fails such a script before it runs, so nothing is spent.
+    outcome.status = CARDANO_UPLC_EVAL_ERROR_TERM;
+  }
+  else if (error == CARDANO_SUCCESS)
   {
     error = cardano_uplc_int_evaluate_to_value(
       result->arena,
@@ -183,6 +188,10 @@ cardano_script_evaluate(
       protocol_major,
       budget,
       &outcome);
+  }
+  else
+  {
+    // The error is returned below.
   }
 
   if (error != CARDANO_SUCCESS)
