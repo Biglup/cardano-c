@@ -43,8 +43,11 @@
 
 #include <gmock/gmock.h>
 
+#include <algorithm>
 #include <cstring>
+#include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 /* STATIC HELPERS ************************************************************/
@@ -2528,6 +2531,125 @@ TEST(cardano_uplc_evaluate, sharedNestedListsAreNotWalkedToSizeThem)
     const auto            result = evaluate_within_transaction_limits(arena, shared_chain("x", 60, false, body));
 
     EXPECT_EQ(result.status, CARDANO_UPLC_EVAL_SUCCESS) << body;
+
+    cardano_uplc_arena_free(&arena);
+  }
+}
+
+/**
+ * \brief The policies and tokens of a value in ascending order, as (policy, token) -> amount.
+ */
+typedef std::map<std::pair<int, int>, int> token_amounts_t;
+
+/**
+ * \brief Writes a value literal for the given amounts.
+ */
+static std::string
+value_literal(const token_amounts_t& amounts)
+{
+  static const char* keys[] = { "#", "#00", "#0000", "#01", "#0100", "#ff" };
+
+  std::string text     = "(con value [";
+  int         previous = -1;
+
+  for (const auto& entry: amounts)
+  {
+    const bool same_policy = entry.first.first == previous;
+
+    text     += same_policy ? ", " : (std::string((previous < 0) ? "" : "]), ") + "(" + keys[entry.first.first] + ", [");
+    text     += std::string("(") + keys[entry.first.second] + ", " + std::to_string(entry.second) + ")";
+    previous = entry.first.first;
+  }
+
+  return text + ((previous < 0) ? "])" : "])])");
+}
+
+/**
+ * \brief Evaluates a term that must give a constant under the Value builtins of protocol version 11.
+ */
+static cardano_uplc_eval_result_t
+evaluate_value_builtin(cardano_uplc_arena_t* arena, const std::string& term)
+{
+  return evaluate_text_at(arena, ("(program 1.1.0 " + term + ")").c_str(), 11U, 1U, 1U);
+}
+
+TEST(cardano_uplc_evaluate, valueLookupsMatchAReferenceMap)
+{
+  uint32_t   seed = 7U;
+  const auto next = [&seed](const uint32_t bound)
+  {
+    seed = (seed * 1103515245U) + 12345U;
+    return (seed >> 16U) % bound;
+  };
+
+  static const char* keys[] = { "#", "#00", "#0000", "#01", "#0100", "#ff" };
+
+  int contained = 0;
+
+  for (int round = 0; round < 300; ++round)
+  {
+    token_amounts_t covering;
+    token_amounts_t required;
+
+    for (uint32_t i = next(14U); i > 0U; --i)
+    {
+      covering[{ static_cast<int>(next(6U)), static_cast<int>(next(6U)) }] = 1 + static_cast<int>(next(3U));
+    }
+
+    for (const auto& entry: covering)
+    {
+      if (next(2U) == 0U)
+      {
+        required[entry.first] = std::max(1, entry.second - static_cast<int>(next(2U)) + static_cast<int>(next(8U) == 0U));
+      }
+    }
+
+    if (next(3U) == 0U)
+    {
+      required[{ static_cast<int>(next(6U)), static_cast<int>(next(6U)) }] = 1;
+    }
+
+    bool expected = true;
+
+    for (const auto& entry: required)
+    {
+      const auto found = covering.find(entry.first);
+      expected         = expected && (found != covering.end()) && (found->second >= entry.second);
+    }
+
+    contained += expected ? 1 : 0;
+
+    const std::pair<int, int> key    = { static_cast<int>(next(6U)), static_cast<int>(next(6U)) };
+    const auto                amount = covering.find(key);
+
+    cardano_uplc_arena_t* arena    = new_arena();
+    const auto            contains = evaluate_value_builtin(arena, "[[(builtin valueContains) " + value_literal(covering) + "] " + value_literal(required) + "]");
+    const auto            lookup   = evaluate_value_builtin(arena, std::string("[[[(builtin lookupCoin) (con bytestring ") + keys[key.first] + ")] (con bytestring " + keys[key.second] + ")] " + value_literal(covering) + "]");
+
+    ASSERT_EQ(contains.status, CARDANO_UPLC_EVAL_SUCCESS);
+    ASSERT_EQ(lookup.status, CARDANO_UPLC_EVAL_SUCCESS);
+    EXPECT_EQ(contains.result->as.constant->as.boolean, expected) << value_literal(covering) << " " << value_literal(required);
+    EXPECT_EQ(int_const_i64(lookup.result->as.constant), (amount != covering.end()) ? amount->second : 0) << value_literal(covering);
+
+    cardano_uplc_arena_free(&arena);
+  }
+
+  EXPECT_GT(contained, 50);
+  EXPECT_LT(contained, 250);
+}
+
+TEST(cardano_uplc_evaluate, valueContainsRejectsNegativeAmountsBeforeComparingSizes)
+{
+  const std::string empty        = "(con value [])";
+  const std::string negative     = "(con value [(#00, [(#, -1)])])";
+  const std::string big_negative = "(con value [(#00, [(#, -100000000000000000000000000000)])])";
+
+  for (const std::string& value: { negative, big_negative })
+  {
+    cardano_uplc_arena_t* arena = new_arena();
+
+    EXPECT_EQ(evaluate_value_builtin(arena, "[[(builtin valueContains) " + empty + "] " + value + "]").status, CARDANO_UPLC_EVAL_ERROR_TERM);
+    EXPECT_EQ(evaluate_value_builtin(arena, "[[(builtin valueContains) " + value + "] " + empty + "]").status, CARDANO_UPLC_EVAL_ERROR_TERM);
 
     cardano_uplc_arena_free(&arena);
   }

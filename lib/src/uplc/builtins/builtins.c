@@ -2230,11 +2230,15 @@ body_byte_string_compare(
     return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
   }
 
-  cmp = byte_view_compare(lhs.data, lhs.size, rhs.data, rhs.size);
+  // The cost of an equality test is constant when the sizes differ, so the contents must not be compared then.
+  if ((func != CARDANO_UPLC_BUILTIN_EQUALS_BYTE_STRING) || (lhs.size == rhs.size))
+  {
+    cmp = byte_view_compare(lhs.data, lhs.size, rhs.data, rhs.size);
+  }
 
   if (func == CARDANO_UPLC_BUILTIN_EQUALS_BYTE_STRING)
   {
-    value = (cmp == 0);
+    value = (lhs.size == rhs.size) && (cmp == 0);
   }
   else if (func == CARDANO_UPLC_BUILTIN_LESS_THAN_BYTE_STRING)
   {
@@ -3483,7 +3487,7 @@ body_equals_string(
     return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
   }
 
-  *host_error = result_bool(arena, byte_view_compare(lhs.data, lhs.size, rhs.data, rhs.size) == 0, out_result);
+  *host_error = result_bool(arena, (lhs.size == rhs.size) && (byte_view_compare(lhs.data, lhs.size, rhs.data, rhs.size) == 0), out_result);
 
   return (*host_error == CARDANO_SUCCESS) ? CARDANO_UPLC_BUILTIN_OUTCOME_OK : CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
 }
@@ -6818,6 +6822,100 @@ body_insert_coin(
 }
 
 /**
+ * \brief Looks up an amount in a value, returning whether it was found.
+ *
+ * The policies and the tokens of each policy are in strictly ascending order in
+ * every value, so both levels are searched by bisection. The cost model charges a
+ * logarithmic lookup; a linear scan would do work the budget does not pay for.
+ *
+ * \param[in] arena The arena an inline amount is materialized through.
+ * \param[in] value The value constant.
+ * \param[in] ccy The policy byte view.
+ * \param[in] tok The token byte view.
+ * \param[out] out The amount bigint when the pair is present, NULL otherwise.
+ *
+ * \return \c true when the value is well-formed, \c false otherwise.
+ */
+static bool
+value_lookup(
+  struct cardano_uplc_arena_t*   arena,
+  const cardano_uplc_constant_t* value,
+  cardano_uplc_byte_view_t       ccy,
+  cardano_uplc_byte_view_t       tok,
+  const cardano_bigint_t**       out)
+{
+  const cardano_uplc_constant_t* const* tokens = NULL;
+  size_t                                tcount = 0U;
+  size_t                                low    = 0U;
+  size_t                                high   = value->as.list.count;
+
+  *out = NULL;
+
+  while (low < high)
+  {
+    const size_t                          middle  = low + ((high - low) / 2U);
+    cardano_uplc_byte_view_t              policy  = { NULL, 0U };
+    const cardano_uplc_constant_t* const* entries = NULL;
+    size_t                                count   = 0U;
+
+    if (!value_entry(value->as.list.items[middle], &policy, &entries, &count))
+    {
+      return false;
+    }
+
+    const int order = compare_buffers(policy, ccy);
+
+    if (order == 0)
+    {
+      tokens = entries;
+      tcount = count;
+      low    = high;
+    }
+    else if (order < 0)
+    {
+      low = middle + 1U;
+    }
+    else
+    {
+      high = middle;
+    }
+  }
+
+  low  = 0U;
+  high = tcount;
+
+  while (low < high)
+  {
+    const size_t             middle = low + ((high - low) / 2U);
+    cardano_uplc_byte_view_t name   = { NULL, 0U };
+    const cardano_bigint_t*  amount = NULL;
+
+    if (!value_token(arena, tokens[middle], &name, &amount))
+    {
+      return false;
+    }
+
+    const int order = compare_buffers(name, tok);
+
+    if (order == 0)
+    {
+      *out = amount;
+      low  = high;
+    }
+    else if (order < 0)
+    {
+      low = middle + 1U;
+    }
+    else
+    {
+      high = middle;
+    }
+  }
+
+  return true;
+}
+
+/**
  * \brief Runs \c lookupCoin: the amount of a coin in a value, or zero if absent.
  *
  * \param[in] arena The arena the result is allocated from.
@@ -6838,47 +6936,15 @@ body_lookup_coin(
   cardano_uplc_byte_view_t       tok   = { NULL, 0U };
   const cardano_uplc_constant_t* value = NULL;
   const cardano_bigint_t*        found = NULL;
-  size_t                         i     = 0U;
 
   if (!cardano_uplc_builtin_as_byte_string(args[0], &ccy) || !cardano_uplc_builtin_as_byte_string(args[1], &tok) || !as_value_constant(args[2], &value))
   {
     return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
   }
 
-  for (i = 0U; (i < value->as.list.count) && (found == NULL); ++i)
+  if (!value_lookup(arena, value, ccy, tok, &found))
   {
-    cardano_uplc_byte_view_t              policy = { NULL, 0U };
-    const cardano_uplc_constant_t* const* tokens = NULL;
-    size_t                                tcount = 0U;
-    int                                   cmp    = 0;
-
-    if (!value_entry(value->as.list.items[i], &policy, &tokens, &tcount))
-    {
-      return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-    }
-
-    cmp = compare_buffers(policy, ccy);
-
-    if (cmp == 0)
-    {
-      size_t j = 0U;
-
-      for (j = 0U; (j < tcount) && (found == NULL); ++j)
-      {
-        cardano_uplc_byte_view_t name = { NULL, 0U };
-        const cardano_bigint_t*  amt  = NULL;
-
-        if (!value_token(arena, tokens[j], &name, &amt))
-        {
-          return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-        }
-
-        if (compare_buffers(name, tok) == 0)
-        {
-          found = amt;
-        }
-      }
-    }
+    return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
   }
 
   if (found != NULL)
@@ -7279,7 +7345,7 @@ body_union_value(
  * \return \c true when a negative amount is present.
  */
 static bool
-value_has_negative(struct cardano_uplc_arena_t* arena, const cardano_uplc_constant_t* value, bool* malformed)
+value_has_negative(const cardano_uplc_constant_t* value, bool* malformed)
 {
   size_t i = 0U;
 
@@ -7299,77 +7365,18 @@ value_has_negative(struct cardano_uplc_arena_t* arena, const cardano_uplc_consta
 
     for (j = 0U; j < tcount; ++j)
     {
-      cardano_uplc_byte_view_t name = { NULL, 0U };
-      const cardano_bigint_t*  amt  = NULL;
+      const cardano_uplc_constant_t* amount = ((tokens[j] != NULL) && (tokens[j]->kind == CARDANO_UPLC_TYPE_PAIR)) ? tokens[j]->as.pair.snd : NULL;
 
-      if (!value_token(arena, tokens[j], &name, &amt))
+      if ((amount == NULL) || (amount->kind != CARDANO_UPLC_TYPE_INTEGER))
       {
         *malformed = true;
 
         return false;
       }
 
-      if (cardano_bigint_signum(amt) < 0)
+      if (amount->as.integer.is_small ? (amount->as.integer.small < 0) : (cardano_bigint_signum(amount->as.integer.big) < 0))
       {
         return true;
-      }
-    }
-  }
-
-  return false;
-}
-
-/**
- * \brief Looks up an amount in a value, returning whether it was found.
- *
- * \param[in] value The value constant.
- * \param[in] ccy The policy byte view.
- * \param[in] tok The token byte view.
- * \param[out] out On success and when found, the amount bigint.
- *
- * \return \c true when the (policy, token) pair is present.
- */
-static bool
-value_lookup(
-  struct cardano_uplc_arena_t*   arena,
-  const cardano_uplc_constant_t* value,
-  cardano_uplc_byte_view_t       ccy,
-  cardano_uplc_byte_view_t       tok,
-  const cardano_bigint_t**       out)
-{
-  size_t i = 0U;
-
-  for (i = 0U; i < value->as.list.count; ++i)
-  {
-    cardano_uplc_byte_view_t              policy = { NULL, 0U };
-    const cardano_uplc_constant_t* const* tokens = NULL;
-    size_t                                tcount = 0U;
-
-    if (!value_entry(value->as.list.items[i], &policy, &tokens, &tcount))
-    {
-      return false;
-    }
-
-    if (compare_buffers(policy, ccy) == 0)
-    {
-      size_t j = 0U;
-
-      for (j = 0U; j < tcount; ++j)
-      {
-        cardano_uplc_byte_view_t name = { NULL, 0U };
-        const cardano_bigint_t*  amt  = NULL;
-
-        if (!value_token(arena, tokens[j], &name, &amt))
-        {
-          return false;
-        }
-
-        if (compare_buffers(name, tok) == 0)
-        {
-          *out = amt;
-
-          return true;
-        }
       }
     }
   }
@@ -7407,15 +7414,18 @@ body_value_contains(
     return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
   }
 
-  if (value_has_negative(arena, required, &malformed) || malformed)
+  if (value_has_negative(required, &malformed) || malformed)
   {
     return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
   }
 
-  if (value_has_negative(arena, covering, &malformed) || malformed)
+  if (value_has_negative(covering, &malformed) || malformed)
   {
     return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
   }
+
+  // The ledger stops here when the required value has more tokens, and charges a constant cost for that case.
+  contains = cardano_uplc_value_token_count(covering) >= cardano_uplc_value_token_count(required);
 
   for (i = 0U; (i < required->as.list.count) && contains; ++i)
   {
@@ -7440,10 +7450,12 @@ body_value_contains(
         return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
       }
 
-      if (!value_lookup(arena, covering, policy, name, &available) || (cardano_bigint_compare(available, needed) < 0))
+      if (!value_lookup(arena, covering, policy, name, &available))
       {
-        contains = false;
+        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
       }
+
+      contains = (available != NULL) && (cardano_bigint_compare(available, needed) >= 0);
     }
   }
 
