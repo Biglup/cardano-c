@@ -1,6 +1,9 @@
 Unreleased
 ---------------------
 
+- Check the budget before a Plutus builtin runs instead of after it. A script of about 1 KB could make a builtin compare values that expand exponentially, which kept the native evaluator running long after its budget was spent.
+- Saturate the size of Plutus data instead of letting it overflow. An overflowing size gave a wrong or negative cost, so a script that must run out of budget could succeed and later redeemers could gain budget.
+- Size list and array arguments of Plutus builtins by their length, as the ledger does, instead of visiting every nested element. Cheap scripts with deeply shared nested lists no longer hang.
 - **BREAKING (behavioral)**: Preserve the full UInt64 range of pointer-address coordinates. The address parsers now reject overflowing coordinates and trailing bytes instead of truncating or ignoring them. Transaction outputs still decode such addresses, as the ledger accepted them before Babbage: coordinates wrap modulo 2^64 and trailing bytes are dropped.
 - Pass out-of-range stake pointers to Plutus scripts as (0, 0, 0), as the ledger does when the slot exceeds 32 bits or an index exceeds 16 bits. Previously the script context carried the decoded coordinates.
 - **BREAKING (behavioral)**: Enforce the ledger UInt32 redeemer-index bound at construction, mutation and CBOR decoding, including cached encodings. Previously construction and parsing could accept indices that fresh serialization rejected.

@@ -8616,6 +8616,7 @@ cardano_uplc_int_builtin_outcome_t
 cardano_uplc_int_builtin_run(
   struct cardano_uplc_arena_t*        arena,
   cardano_uplc_step_accumulator_t*    acc,
+  cardano_uplc_budget_t               limit,
   const cardano_uplc_builtin_costs_t* costs,
   cardano_uplc_builtin_semantics_t    semantics,
   cardano_uplc_builtin_t              func,
@@ -8641,13 +8642,31 @@ cardano_uplc_int_builtin_run(
     return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
   }
 
+  if ((size_t)func >= (size_t)CARDANO_UPLC_BUILTIN_COUNT)
+  {
+    return CARDANO_UPLC_BUILTIN_OUTCOME_UNSUPPORTED;
+  }
+
   /*
-   * Each arm spends its cost before its body runs (cost-before-execute). Budget
-   * exhaustion is detected by the caller after the step and takes precedence over
-   * any script error this body returns, so spending first is safe. An unsupported
-   * builtin falls to the default and reports the unsupported outcome WITHOUT
-   * spending. The switch is exhaustive over cardano_uplc_builtin_t so
-   * -Wswitch-enum makes a forgotten builtin a build error.
+   * The cost is spent and checked before the body runs. The work a body does can
+   * be exponential in the size of the script, because values are shared, so a body
+   * the budget does not cover must never start.
+   */
+  *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
+
+  if (*host_error != CARDANO_SUCCESS)
+  {
+    return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
+  }
+
+  if (cardano_uplc_step_accumulator_is_exhausted(acc, limit))
+  {
+    return CARDANO_UPLC_BUILTIN_OUTCOME_OUT_OF_BUDGET;
+  }
+
+  /*
+   * The switch is exhaustive over cardano_uplc_builtin_t so -Wswitch-enum makes a
+   * forgotten builtin a build error.
    */
   switch (func)
   {
@@ -8655,13 +8674,6 @@ cardano_uplc_int_builtin_run(
     case CARDANO_UPLC_BUILTIN_SUBTRACT_INTEGER:
     case CARDANO_UPLC_BUILTIN_MULTIPLY_INTEGER:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_int_arith(arena, func, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_DIVIDE_INTEGER:
@@ -8669,1042 +8681,384 @@ cardano_uplc_int_builtin_run(
     case CARDANO_UPLC_BUILTIN_REMAINDER_INTEGER:
     case CARDANO_UPLC_BUILTIN_MOD_INTEGER:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_int_div(arena, func, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_EQUALS_INTEGER:
     case CARDANO_UPLC_BUILTIN_LESS_THAN_INTEGER:
     case CARDANO_UPLC_BUILTIN_LESS_THAN_EQUALS_INTEGER:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_int_compare(arena, func, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_EXP_MOD_INTEGER:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_exp_mod_integer(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_APPEND_BYTE_STRING:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_append_byte_string(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_CONS_BYTE_STRING:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_cons_byte_string(arena, semantics, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_SLICE_BYTE_STRING:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_slice_byte_string(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_LENGTH_OF_BYTE_STRING:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_length_of_byte_string(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_INDEX_BYTE_STRING:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_index_byte_string(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_EQUALS_BYTE_STRING:
     case CARDANO_UPLC_BUILTIN_LESS_THAN_BYTE_STRING:
     case CARDANO_UPLC_BUILTIN_LESS_THAN_EQUALS_BYTE_STRING:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_byte_string_compare(arena, func, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_AND_BYTE_STRING:
     case CARDANO_UPLC_BUILTIN_OR_BYTE_STRING:
     case CARDANO_UPLC_BUILTIN_XOR_BYTE_STRING:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_logical_byte_string(arena, func, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_COMPLEMENT_BYTE_STRING:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_complement_byte_string(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_READ_BIT:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_read_bit(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_WRITE_BITS:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_write_bits(arena, semantics, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_REPLICATE_BYTE:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_replicate_byte(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_SHIFT_BYTE_STRING:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_shift_byte_string(arena, semantics, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_ROTATE_BYTE_STRING:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_rotate_byte_string(arena, semantics, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_COUNT_SET_BITS:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_count_set_bits(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_FIND_FIRST_SET_BIT:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_find_first_set_bit(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_INTEGER_TO_BYTE_STRING:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_integer_to_byte_string(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_BYTE_STRING_TO_INTEGER:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_byte_string_to_integer(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_APPEND_STRING:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_append_string(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_EQUALS_STRING:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_equals_string(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_ENCODE_UTF8:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_encode_utf8(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_DECODE_UTF8:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_decode_utf8(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_IF_THEN_ELSE:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_if_then_else(args, out_result);
     }
     case CARDANO_UPLC_BUILTIN_CHOOSE_UNIT:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_choose_unit(args, out_result);
     }
     case CARDANO_UPLC_BUILTIN_TRACE:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_trace(args, out_result);
     }
     case CARDANO_UPLC_BUILTIN_FST_PAIR:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_pair_component(arena, true, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_SND_PAIR:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_pair_component(arena, false, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_CHOOSE_LIST:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_choose_list(args, out_result);
     }
     case CARDANO_UPLC_BUILTIN_MK_CONS:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_mk_cons(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_HEAD_LIST:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_head_list(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_TAIL_LIST:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_tail_list(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_NULL_LIST:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_null_list(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_CHOOSE_DATA:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_choose_data(args, out_result);
     }
     case CARDANO_UPLC_BUILTIN_CONSTR_DATA:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_constr_data(arena, semantics, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_MAP_DATA:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_map_data(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_LIST_DATA:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_list_data(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_I_DATA:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_i_data(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_B_DATA:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_b_data(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_UN_CONSTR_DATA:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_un_constr_data(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_UN_MAP_DATA:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_un_map_data(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_UN_LIST_DATA:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_un_list_data(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_UN_I_DATA:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_un_i_data(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_UN_B_DATA:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_un_b_data(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_EQUALS_DATA:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_equals_data(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_MK_PAIR_DATA:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_mk_pair_data(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_MK_NIL_DATA:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_mk_nil_data(arena, false, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_MK_NIL_PAIR_DATA:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_mk_nil_data(arena, true, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_SERIALISE_DATA:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_serialise_data(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_SHA2_256:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_sha2_256(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_BLAKE2B_224:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_blake2b(arena, CARDANO_UPLC_BUILTIN_BLAKE2B_224_SIZE, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_BLAKE2B_256:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_blake2b(arena, CARDANO_UPLC_BUILTIN_BLAKE2B_256_SIZE, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_VERIFY_ED25519_SIGNATURE:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_verify_ed25519(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_SHA3_256:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_sha3_keccak(arena, CARDANO_UPLC_BUILTIN_SHA3_PAD, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_KECCAK_256:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_sha3_keccak(arena, CARDANO_UPLC_BUILTIN_KECCAK_PAD, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_RIPEMD_160:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_ripemd_160(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_VERIFY_ECDSA_SECP256K1_SIGNATURE:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_verify_ecdsa(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_VERIFY_SCHNORR_SECP256K1_SIGNATURE:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_verify_schnorr(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_BLS12_381_G1_ADD:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_bls_g1_add(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_BLS12_381_G1_NEG:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_bls_g1_neg(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_BLS12_381_G1_SCALAR_MUL:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_bls_g1_scalar_mul(arena, semantics, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_BLS12_381_G1_EQUAL:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_bls_g1_equal(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_BLS12_381_G1_COMPRESS:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_bls_g1_compress(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_BLS12_381_G1_UNCOMPRESS:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_bls_g1_uncompress(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_BLS12_381_G1_HASH_TO_GROUP:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_bls_g1_hash_to_group(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_BLS12_381_G2_ADD:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_bls_g2_add(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_BLS12_381_G2_NEG:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_bls_g2_neg(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_BLS12_381_G2_SCALAR_MUL:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_bls_g2_scalar_mul(arena, semantics, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_BLS12_381_G2_EQUAL:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_bls_g2_equal(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_BLS12_381_G2_COMPRESS:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_bls_g2_compress(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_BLS12_381_G2_UNCOMPRESS:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_bls_g2_uncompress(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_BLS12_381_G2_HASH_TO_GROUP:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_bls_g2_hash_to_group(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_BLS12_381_MILLER_LOOP:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_bls_miller_loop(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_BLS12_381_MUL_ML_RESULT:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_bls_mul_ml_result(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_BLS12_381_FINAL_VERIFY:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_bls_final_verify(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_DROP_LIST:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_drop_list(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_LENGTH_OF_ARRAY:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_length_of_array(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_LIST_TO_ARRAY:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_list_to_array(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_INDEX_ARRAY:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_index_array(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_BLS12_381_G1_MULTI_SCALAR_MUL:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_bls_multi_scalar_mul(arena, CARDANO_UPLC_TYPE_BLS_G1, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_BLS12_381_G2_MULTI_SCALAR_MUL:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_bls_multi_scalar_mul(arena, CARDANO_UPLC_TYPE_BLS_G2, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_INSERT_COIN:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_insert_coin(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_LOOKUP_COIN:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_lookup_coin(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_UNION_VALUE:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_union_value(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_VALUE_CONTAINS:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_value_contains(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_VALUE_DATA:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_value_data(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_UN_VALUE_DATA:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_un_value_data(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_SCALE_VALUE:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_scale_value(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_MULTI_INDEX_ARRAY:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_multi_index_array(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_POLICIES:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_policies(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_ASSET_COUNT:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_asset_count(arena, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_KEEP_POLICIES:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_filter_policies(arena, true, args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_DROP_POLICIES:
     {
-      *host_error = spend_builtin_cost(acc, costs, semantics, func, args, arg_count);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-      }
-
       return body_filter_policies(arena, false, args, out_result, host_error);
     }
     default:

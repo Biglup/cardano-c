@@ -1508,6 +1508,8 @@ signed_power_of_two_value(cardano_uplc_arena_t* arena, uint32_t bits, bool negat
   return value;
 }
 
+static const cardano_uplc_budget_t kUnlimitedBudget = { INT64_MAX, INT64_MAX };
+
 static cardano_uplc_int_builtin_outcome_t
 run_under(
   cardano_uplc_arena_t*            arena,
@@ -1526,7 +1528,7 @@ run_under(
   EXPECT_EQ(cardano_uplc_step_accumulator_init(&acc, &machine), CARDANO_SUCCESS);
 
   const cardano_uplc_int_builtin_outcome_t outcome =
-    cardano_uplc_int_builtin_run(arena, &acc, &costs, semantics, func, args, 2U, &out, &host);
+    cardano_uplc_int_builtin_run(arena, &acc, kUnlimitedBudget, &costs, semantics, func, args, 2U, &out, &host);
 
   EXPECT_EQ(host, CARDANO_SUCCESS);
 
@@ -1608,7 +1610,7 @@ TEST(cardano_uplc_builtin_bounds, aBoundedArgumentFailsBeforeAnyCostIsSpent)
   const cardano_uplc_value_t* args[1] = { bytes_value(arena, std::string(BYTE_STRING_ARG_MAX + 1U, 'a')) };
 
   EXPECT_EQ(
-    cardano_uplc_int_builtin_run(arena, &acc, &costs, CARDANO_UPLC_SEMANTICS_G, CARDANO_UPLC_BUILTIN_SHA2_256, args, 1U, &out, &host),
+    cardano_uplc_int_builtin_run(arena, &acc, kUnlimitedBudget, &costs, CARDANO_UPLC_SEMANTICS_G, CARDANO_UPLC_BUILTIN_SHA2_256, args, 1U, &out, &host),
     CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR);
   EXPECT_EQ(host, CARDANO_SUCCESS);
   EXPECT_EQ(out, nullptr);
@@ -1616,7 +1618,7 @@ TEST(cardano_uplc_builtin_bounds, aBoundedArgumentFailsBeforeAnyCostIsSpent)
   EXPECT_EQ(cardano_uplc_step_accumulator_spent(&acc).mem, 0);
 
   EXPECT_EQ(
-    cardano_uplc_int_builtin_run(arena, &acc, &costs, CARDANO_UPLC_SEMANTICS_G, static_cast<cardano_uplc_builtin_t>(CARDANO_UPLC_BUILTIN_COUNT), args, 1U, &out, &host),
+    cardano_uplc_int_builtin_run(arena, &acc, kUnlimitedBudget, &costs, CARDANO_UPLC_SEMANTICS_G, static_cast<cardano_uplc_builtin_t>(CARDANO_UPLC_BUILTIN_COUNT), args, 1U, &out, &host),
     CARDANO_UPLC_BUILTIN_OUTCOME_UNSUPPORTED);
 
   cardano_uplc_arena_free(&arena);
@@ -1974,7 +1976,7 @@ expect_allocation_failures_are_host_errors(cardano_uplc_builtin_t func, const st
     cardano_set_allocators(fail_malloc_at_limit, realloc, free);
 
     const cardano_uplc_int_builtin_outcome_t outcome =
-      cardano_uplc_int_builtin_run(arena, &acc, &costs, CARDANO_UPLC_SEMANTICS_G, func, args, arg_count, &out, &host);
+      cardano_uplc_int_builtin_run(arena, &acc, kUnlimitedBudget, &costs, CARDANO_UPLC_SEMANTICS_G, func, args, arg_count, &out, &host);
 
     cardano_set_allocators(malloc, realloc, free);
     reset_limited_malloc();

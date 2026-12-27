@@ -534,8 +534,8 @@ extend_builtin_args(
  * \param[out] host_error On a host failure, the error code.
  *
  * \return \ref PRV_STEP_CONTINUE when the builtin is unsaturated or ran to a
- *         result, \ref PRV_STEP_SCRIPT_ERROR when a ready builtin fails the script
- *         or on a host failure, or \ref PRV_STEP_UNSUPPORTED_BUILTIN when a ready
+ *         result, \ref PRV_STEP_SCRIPT_ERROR when a ready builtin fails the script,
+ *         exceeds the budget (which the caller detects and reports) or on a host failure, or \ref PRV_STEP_UNSUPPORTED_BUILTIN when a ready
  *         builtin is not implemented.
  */
 static step_outcome_t
@@ -560,6 +560,7 @@ try_call_builtin(
     cardano_uplc_int_builtin_outcome_t outcome = cardano_uplc_int_builtin_run(
       machine->arena,
       &machine->acc,
+      machine->initial,
       &machine->cost_model.builtins,
       machine->semantics,
       func,
@@ -581,6 +582,7 @@ try_call_builtin(
         return PRV_STEP_UNSUPPORTED_BUILTIN;
       }
 
+      case CARDANO_UPLC_BUILTIN_OUTCOME_OUT_OF_BUDGET:
       case CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR:
       default:
       {

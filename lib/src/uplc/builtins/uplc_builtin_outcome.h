@@ -31,12 +31,13 @@ extern "C" {
 /**
  * \brief The outcome of running a saturated builtin.
  *
- * The builtin runtime distinguishes three script-visible results plus a host
+ * The builtin runtime distinguishes four script-visible results plus a host
  * failure that is reported separately through a \ref cardano_error_t out-param.
  * A successful run yields a value; a type mismatch (or any other Plutus failure a
  * body raises) is a script error that fails the script; an unimplemented builtin
  * is reported as unsupported so the caller can tell "this VM build does not run
- * this builtin yet" apart from "the script failed".
+ * this builtin yet" apart from "the script failed". A builtin the budget does not
+ * cover is reported as out of budget without running its body.
  */
 typedef enum
 {
@@ -45,7 +46,9 @@ typedef enum
   /** \brief The body raised a Plutus failure (type mismatch, etc.); the script fails. */
   CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR = 1,
   /** \brief The builtin body is not implemented in this VM build yet. */
-  CARDANO_UPLC_BUILTIN_OUTCOME_UNSUPPORTED = 2
+  CARDANO_UPLC_BUILTIN_OUTCOME_UNSUPPORTED = 2,
+  /** \brief The cost of the builtin exceeds the remaining budget; the body did not run. */
+  CARDANO_UPLC_BUILTIN_OUTCOME_OUT_OF_BUDGET = 3
 } cardano_uplc_int_builtin_outcome_t;
 
 #ifdef __cplusplus

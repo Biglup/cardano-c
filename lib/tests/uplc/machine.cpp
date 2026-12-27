@@ -44,6 +44,7 @@
 #include <gmock/gmock.h>
 
 #include <cstring>
+#include <string>
 #include <vector>
 
 /* STATIC HELPERS ************************************************************/
@@ -2430,6 +2431,106 @@ TEST(cardano_uplc_evaluate, aDelayDischargesToItsTerm)
 
   // Cleanup
   cardano_uplc_arena_free(&arena);
+}
+
+/**
+ * \brief Builds "let x0 = first in let x1 = step(x0) in ... body", where every step refers to the previous value twice.
+ */
+static std::string
+shared_chain(const std::string& prefix, const int levels, const bool is_data, const std::string& body)
+{
+  std::vector<std::string> types = { "integer" };
+
+  for (int i = 0; i <= levels; ++i)
+  {
+    types.push_back("(list " + types.back() + ")");
+  }
+
+  std::string source = body;
+
+  for (int i = levels; i > 0; --i)
+  {
+    const std::string previous = prefix + std::to_string(i - 1);
+    const std::string empty    = is_data ? "(con (list data) [])" : ("(con " + types[static_cast<size_t>(i) + 1U] + " [])");
+    const std::string pair     = "[[(force (builtin mkCons)) " + previous + "] [[(force (builtin mkCons)) " + previous + "] " + empty + "]]";
+
+    source = "[(lam " + prefix + std::to_string(i) + " " + source + ") " + (is_data ? "[(builtin listData) " + pair + "]" : pair) + "]";
+  }
+
+  return "[(lam " + prefix + "0 " + source + ") " + (is_data ? "(con data (I 1))" : "(con (list integer) [1])") + "]";
+}
+
+/**
+ * \brief Evaluates a program under the mainnet transaction limits.
+ */
+static cardano_uplc_eval_result_t
+evaluate_within_transaction_limits(cardano_uplc_arena_t* arena, const std::string& term)
+{
+  const std::string             source  = "(program 1.1.0 " + term + ")";
+  const cardano_uplc_program_t* program = nullptr;
+  size_t                        offset  = 0U;
+  const cardano_uplc_budget_t   budget  = { 10000000000LL, 14000000LL };
+  cardano_uplc_eval_result_t    result  = {};
+
+  EXPECT_EQ(cardano_uplc_parse_program(arena, source.c_str(), source.size(), &program, &offset), CARDANO_SUCCESS);
+  EXPECT_EQ(cardano_uplc_evaluate(arena, program, CARDANO_UPLC_MACHINE_VERSION_V3, budget, &result), CARDANO_SUCCESS);
+
+  return result;
+}
+
+TEST(cardano_uplc_evaluate, aBuiltinOverBudgetDoesNotRun)
+{
+  // Comparing these two separately built values visits 2^40 nodes or more, so this only returns if the body never starts.
+  for (const int levels: { 40, 61, 62, 63, 64, 90 })
+  {
+    cardano_uplc_arena_t* arena = new_arena();
+
+    const std::string compare = "[[(builtin equalsData) x" + std::to_string(levels) + "] y" + std::to_string(levels) + "]";
+    const auto        result  = evaluate_within_transaction_limits(arena, shared_chain("x", levels, true, shared_chain("y", levels, true, compare)));
+
+    EXPECT_EQ(result.status, CARDANO_UPLC_EVAL_OUT_OF_BUDGET) << levels;
+    EXPECT_GT(result.spent.cpu, 10000000000LL) << levels;
+    EXPECT_GT(result.spent.mem, 0) << levels;
+
+    cardano_uplc_arena_free(&arena);
+  }
+}
+
+TEST(cardano_uplc_evaluate, theSizeOfSharedDataSaturates)
+{
+  // The value is compared with itself, so the body is instant and only the cost can stop the script.
+  for (const int levels: { 40, 61, 62, 63, 64, 90 })
+  {
+    cardano_uplc_arena_t* arena = new_arena();
+
+    const std::string last   = "x" + std::to_string(levels);
+    const std::string offset = "[(builtin listData) [[(force (builtin mkCons)) " + last + "] (con (list data) [I 1])]]";
+    const std::string body   = "[(lam w [[(builtin equalsData) w] w]) " + offset + "]";
+    const auto        result = evaluate_within_transaction_limits(arena, shared_chain("x", levels, true, body));
+
+    EXPECT_EQ(result.status, CARDANO_UPLC_EVAL_OUT_OF_BUDGET) << levels;
+    EXPECT_GT(result.spent.cpu, 10000000000LL) << levels;
+
+    cardano_uplc_arena_free(&arena);
+  }
+}
+
+TEST(cardano_uplc_evaluate, sharedNestedListsAreNotWalkedToSizeThem)
+{
+  const std::string last = "x60";
+
+  for (const std::string& body: std::vector<std::string> {
+         "[(force (builtin nullList)) " + last + "]",
+         "[[(force (builtin trace)) (con string \"a\")] [(force (builtin nullList)) " + last + "]]",
+         "[(force (builtin nullList)) [[[(force (builtin ifThenElse)) (con bool True)] " + last + "] " + last + "]]" })
+  {
+    cardano_uplc_arena_t* arena  = new_arena();
+    const auto            result = evaluate_within_transaction_limits(arena, shared_chain("x", 60, false, body));
+
+    EXPECT_EQ(result.status, CARDANO_UPLC_EVAL_SUCCESS) << body;
+
+    cardano_uplc_arena_free(&arena);
+  }
 }
 
 TEST(cardano_uplc_evaluate, aTinyBudgetIsReportedAsOutOfBudget)

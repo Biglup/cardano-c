@@ -51,8 +51,9 @@ extern "C" {
  * forces it accumulated equal its force count. An implemented builtin first
  * computes its cpu/mem cost from the ex-mem sizes of \p args
  * (\ref cardano_uplc_builtin_cost), spends that cost on \p acc, and only then
- * runs its body; this ordering is observable: the cost is spent before the body
- * is called. An unimplemented builtin spends nothing and returns
+ * runs its body. When the spent budget then exceeds \p limit the body does not run
+ * and the outcome is \ref CARDANO_UPLC_BUILTIN_OUTCOME_OUT_OF_BUDGET. An
+ * unimplemented builtin spends nothing and returns
  * \ref CARDANO_UPLC_BUILTIN_OUTCOME_UNSUPPORTED (its case is skipped, so leaving
  * the budget untouched cannot corrupt the run).
  *
@@ -62,13 +63,12 @@ extern "C" {
  * -(2^262143) .. 2^262143 - 1, and under D, E, F and G a byte-string argument
  * longer than 65536 bytes, is a script error with nothing spent.
  *
- * The dispatch is an exhaustive switch over \ref cardano_uplc_builtin_t; every
- * arm currently returns the unsupported outcome. As bodies land they replace
- * their arm with compute-cost, spend, run.
+ * The dispatch is an exhaustive switch over \ref cardano_uplc_builtin_t.
  *
  * \param[in] arena The arena every result value is allocated from. Must not be NULL.
  * \param[in,out] acc The step accumulator the builtin cost is spent on. Must not
  *            be NULL.
+ * \param[in] limit The budget the accumulated spending must not exceed.
  * \param[in] costs The per-builtin costing functions. Must not be NULL.
  * \param[in] semantics The builtin semantics variant selecting the string ex-mem
  *            measure, the argument bounds and the body's range-check behaviour.
@@ -87,6 +87,7 @@ cardano_uplc_int_builtin_outcome_t
 cardano_uplc_int_builtin_run(
   struct cardano_uplc_arena_t*        arena,
   cardano_uplc_step_accumulator_t*    acc,
+  cardano_uplc_budget_t               limit,
   const cardano_uplc_builtin_costs_t* costs,
   cardano_uplc_builtin_semantics_t    semantics,
   cardano_uplc_builtin_t              func,
