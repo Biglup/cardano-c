@@ -27,6 +27,7 @@
 #include "../uplc/cost_model_params_vectors.h"
 #include <cardano/cardano.h>
 #include <gtest/gtest.h>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -115,15 +116,22 @@ nested_builtin_result(int depth)
 void
 expect_ledger_failure(const std::vector<byte_t>& script, cardano_plutus_language_version_t language, uint64_t protocol_major)
 {
-  const bool            v3    = language == CARDANO_PLUTUS_LANGUAGE_VERSION_V3;
-  const bool            v2    = language == CARDANO_PLUTUS_LANGUAGE_VERSION_V2;
-  const int64_t*        costs = v3 ? V3_DEFAULT_PARAMS : (v2 ? V2_DEFAULT_PARAMS : V1_DEFAULT_PARAMS);
-  const size_t          count = (v3 ? sizeof(V3_DEFAULT_PARAMS) : (v2 ? sizeof(V2_DEFAULT_PARAMS) : sizeof(V1_DEFAULT_PARAMS))) / sizeof(int64_t);
-  cardano_cost_model_t* model = nullptr;
-  ASSERT_EQ(cardano_cost_model_new(language, costs, count, &model), CARDANO_SUCCESS);
+  std::vector<int64_t> params(std::begin(V1_DEFAULT_PARAMS), std::end(V1_DEFAULT_PARAMS));
+
+  if (language == CARDANO_PLUTUS_LANGUAGE_VERSION_V2)
+  {
+    params.assign(std::begin(V2_DEFAULT_PARAMS), std::end(V2_DEFAULT_PARAMS));
+  }
+  else if (language == CARDANO_PLUTUS_LANGUAGE_VERSION_V3)
+  {
+    params.assign(std::begin(V3_DEFAULT_PARAMS), std::end(V3_DEFAULT_PARAMS));
+  }
+
+  cardano_cost_model_t* costs = nullptr;
+  ASSERT_EQ(cardano_cost_model_new(language, params.data(), params.size(), &costs), CARDANO_SUCCESS);
 
   cardano_script_evaluation_t* result = nullptr;
-  ASSERT_EQ(cardano_script_evaluate(script.data(), script.size(), language, protocol_major, model, nullptr, 1000000000, 1000000000, &result), CARDANO_SUCCESS);
+  ASSERT_EQ(cardano_script_evaluate(script.data(), script.size(), language, protocol_major, costs, nullptr, 1000000000, 1000000000, &result), CARDANO_SUCCESS);
   EXPECT_EQ(cardano_script_evaluation_get_status(result), CARDANO_SCRIPT_EVALUATION_ERROR);
 
   int64_t cpu = -1, memory = -1;
@@ -136,7 +144,7 @@ expect_ledger_failure(const std::vector<byte_t>& script, cardano_plutus_language
   EXPECT_EQ(encoded, nullptr);
 
   cardano_script_evaluation_unref(&result);
-  cardano_cost_model_unref(&model);
+  cardano_cost_model_unref(&costs);
 }
 
 void

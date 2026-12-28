@@ -3024,15 +3024,15 @@ cardano_uplc_int_data_charge_size(const cardano_uplc_data_t* data, size_t* remai
 
   while ((count > 0U) && (result == CARDANO_SUCCESS))
   {
-    size_t children = 0U;
-    size_t size     = 1U;
-
     --count;
 
     const cardano_uplc_data_t* node = stack[count].node;
 
     if (node != NULL)
     {
+      size_t children = 0U;
+      size_t size     = 1U;
+
       switch (node->kind)
       {
         case CARDANO_UPLC_DATA_KIND_CONSTR:
