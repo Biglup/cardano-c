@@ -1328,9 +1328,13 @@ eval_entry(const cardano_uplc_builtin_cost_t* e, const int64_t s[6])
  * \brief Returns the ex-mem size of an argument value, fast-pathing the common kinds.
  *
  * Inlines the integer and byte-string measures that dominate the builtin call path
- * and uses the value-level ex-mem cache so its result is identical to
- * \ref cardano_uplc_value_ex_mem. Falls back to the general routine for every other
- * value shape.
+ * and uses the value-level ex-mem cache. Falls back to
+ * \ref cardano_uplc_value_ex_mem for every other value shape except containers.
+ *
+ * Lists and arrays are sized by their length, as in the ledger, and pairs count as
+ * one because no builtin cost depends on them. Their elements are never visited:
+ * nested containers can be shared, so a full walk can take exponential time that
+ * no cost accounts for.
  *
  * \param[in] value The argument value, or NULL.
  * \param[in] costs_strings_by_utf8_bytes The string-measure flag for the fallback.
@@ -1372,6 +1376,16 @@ arg_ex_mem(const cardano_uplc_value_t* value, bool costs_strings_by_utf8_bytes)
       ((cardano_uplc_value_t*)((void*)value))->ex_mem = total;
 
       return total;
+    }
+
+    if ((k != NULL) && ((k->kind == CARDANO_UPLC_TYPE_LIST) || (k->kind == CARDANO_UPLC_TYPE_ARRAY)))
+    {
+      return (int64_t)k->as.list.count;
+    }
+
+    if ((k != NULL) && (k->kind == CARDANO_UPLC_TYPE_PAIR))
+    {
+      return 1;
     }
   }
 

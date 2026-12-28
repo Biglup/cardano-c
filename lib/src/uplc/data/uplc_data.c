@@ -25,6 +25,7 @@
 
 #include "../../allocators.h"
 #include "../ast/uplc_int.h"
+#include "../cost/uplc_cost_sat.h"
 
 #include <cardano/common/byte_order.h>
 #include <cardano/plutus_data/constr_plutus_data.h>
@@ -388,6 +389,9 @@ push_children(
 /**
  * \brief Sums the memoized ex-mem of a node's immediate children.
  *
+ * Children can be shared, so the total grows exponentially with the depth and the
+ * sum saturates, as the ledger's does.
+ *
  * \param[in] data The parent node, whose children's ex-mem memos are set.
  *
  * \return The total child ex-mem.
@@ -406,7 +410,7 @@ children_ex_mem(const cardano_uplc_data_t* data)
       {
         const cardano_uplc_data_t* child = data->as.constr.fields[i];
 
-        total += (child != NULL) ? child->ex_mem : 0;
+        total = sat_add(total, (child != NULL) ? child->ex_mem : 0);
       }
 
       break;
@@ -418,8 +422,8 @@ children_ex_mem(const cardano_uplc_data_t* data)
         const cardano_uplc_data_t* key   = data->as.map.entries[i].key;
         const cardano_uplc_data_t* value = data->as.map.entries[i].value;
 
-        total += (key != NULL) ? key->ex_mem : 0;
-        total += (value != NULL) ? value->ex_mem : 0;
+        total = sat_add(total, (key != NULL) ? key->ex_mem : 0);
+        total = sat_add(total, (value != NULL) ? value->ex_mem : 0);
       }
 
       break;
@@ -430,7 +434,7 @@ children_ex_mem(const cardano_uplc_data_t* data)
       {
         const cardano_uplc_data_t* child = data->as.list.items[i];
 
-        total += (child != NULL) ? child->ex_mem : 0;
+        total = sat_add(total, (child != NULL) ? child->ex_mem : 0);
       }
 
       break;
@@ -457,7 +461,7 @@ children_ex_mem(const cardano_uplc_data_t* data)
 }
 
 /**
- * \brief Sums the memoized node count of a node's immediate children.
+ * \brief Sums the memoized node count of a node's immediate children, saturating.
  *
  * \param[in] data The parent node, whose children's node-count memos are set.
  *
@@ -477,7 +481,7 @@ children_node_count(const cardano_uplc_data_t* data)
       {
         const cardano_uplc_data_t* child = data->as.constr.fields[i];
 
-        total += (child != NULL) ? child->node_count : 0;
+        total = sat_add(total, (child != NULL) ? child->node_count : 0);
       }
 
       break;
@@ -489,8 +493,8 @@ children_node_count(const cardano_uplc_data_t* data)
         const cardano_uplc_data_t* key   = data->as.map.entries[i].key;
         const cardano_uplc_data_t* value = data->as.map.entries[i].value;
 
-        total += (key != NULL) ? key->node_count : 0;
-        total += (value != NULL) ? value->node_count : 0;
+        total = sat_add(total, (key != NULL) ? key->node_count : 0);
+        total = sat_add(total, (value != NULL) ? value->node_count : 0);
       }
 
       break;
@@ -501,7 +505,7 @@ children_node_count(const cardano_uplc_data_t* data)
       {
         const cardano_uplc_data_t* child = data->as.list.items[i];
 
-        total += (child != NULL) ? child->node_count : 0;
+        total = sat_add(total, (child != NULL) ? child->node_count : 0);
       }
 
       break;
@@ -564,7 +568,7 @@ compute_ex_mem(const cardano_uplc_data_t* data)
     if (frame.expanded)
     {
       // cppcheck-suppress misra-c2012-11.8; Reason: interfacing a non-const-correct API
-      ((cardano_uplc_data_t*)((void*)frame.node))->ex_mem = CARDANO_UPLC_DATA_NODE_COST + children_ex_mem(frame.node);
+      ((cardano_uplc_data_t*)((void*)frame.node))->ex_mem = sat_add(CARDANO_UPLC_DATA_NODE_COST, children_ex_mem(frame.node));
 
       continue;
     }
@@ -629,7 +633,7 @@ compute_node_count(const cardano_uplc_data_t* data)
     if (frame.expanded)
     {
       // cppcheck-suppress misra-c2012-11.8; Reason: interfacing a non-const-correct API
-      ((cardano_uplc_data_t*)((void*)frame.node))->node_count = 1 + children_node_count(frame.node);
+      ((cardano_uplc_data_t*)((void*)frame.node))->node_count = sat_add(1, children_node_count(frame.node));
 
       continue;
     }
