@@ -46,16 +46,6 @@ static const uint32_t SW_SECURE_KEY_BINARY_FORMAT_HANDLER_MAGIC = 0x0A0A0A0A;
 static const uint8_t  SW_SECURE_KEY_BINARY_FORMAT_VERSION       = 0x01;
 static const uint8_t  SW_SECURE_KEY_ROOT_BINARY_FORMAT_VERSION  = 0x02;
 
-/**
- * \brief The size of a serialized BIP32 root key.
- */
-static const size_t SW_SECURE_KEY_ROOT_SIZE = 96U;
-
-/**
- * \brief The size of an encrypted BIP32 root key: the 96-byte key and the EMIP-003 salt, nonce and tag.
- */
-static const uint32_t SW_SECURE_KEY_ENCRYPTED_ROOT_SIZE = 96U + 32U + 12U + 16U;
-
 /* STRUCTURES ****************************************************************/
 
 /**
@@ -1108,7 +1098,9 @@ cardano_software_secure_key_handler_new(
   cardano_get_passphrase_func_t  get_passphrase,
   cardano_secure_key_handler_t** secure_key_handler)
 {
-  if ((entropy_bytes != NULL) && (entropy_bytes_len == SW_SECURE_KEY_ROOT_SIZE))
+  const size_t root_size = 96U;
+
+  if ((entropy_bytes != NULL) && (entropy_bytes_len == root_size))
   {
     // Its serialized form could not be told apart from an encrypted root key.
     return CARDANO_ERROR_INVALID_ARGUMENT;
@@ -1369,7 +1361,9 @@ cardano_software_secure_key_handler_deserialize(
   // The version is not authenticated by the encryption. A root key relabelled as version 1 would be used as
   // entropy and silently derive other keys. No version 1 material has the size of a root key, so the size
   // tells them apart.
-  if ((version == SW_SECURE_KEY_ROOT_BINARY_FORMAT_VERSION) != (encrypted_data_size == SW_SECURE_KEY_ENCRYPTED_ROOT_SIZE))
+  const uint32_t encrypted_root_size = (uint32_t)(96U + 32U + 12U + 16U);
+
+  if ((version == SW_SECURE_KEY_ROOT_BINARY_FORMAT_VERSION) != (encrypted_data_size == encrypted_root_size))
   {
     cardano_buffer_unref(&data);
 
