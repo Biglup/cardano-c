@@ -709,7 +709,7 @@ TEST(cardano_uplc_int_data_charge_size, validatesAndChargesWithinTheAllowance)
   EXPECT_EQ(remaining, 0U);
 
   reset_allocators_run_count();
-  cardano_set_allocators(fail_right_away_malloc, realloc, free);
+  cardano_set_allocators(malloc, fail_right_away_realloc, free);
   EXPECT_EQ(cardano_uplc_int_data_charge_size(node, &remaining), CARDANO_ERROR_MEMORY_ALLOCATION_FAILED);
   cardano_set_allocators(malloc, realloc, free);
 
