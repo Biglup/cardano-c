@@ -1361,7 +1361,7 @@ cardano_software_secure_key_handler_deserialize(
   // The version is not authenticated by the encryption. A root key relabelled as version 1 would be used as
   // entropy and silently derive other keys. No version 1 material has the size of a root key, so the size
   // tells them apart.
-  const uint32_t encrypted_root_size = (uint32_t)(96U + 32U + 12U + 16U);
+  const uint32_t encrypted_root_size = 156U;
 
   if ((version == SW_SECURE_KEY_ROOT_BINARY_FORMAT_VERSION) != (encrypted_data_size == encrypted_root_size))
   {
