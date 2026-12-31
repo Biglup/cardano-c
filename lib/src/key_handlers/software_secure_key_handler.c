@@ -44,6 +44,7 @@
 
 static const uint32_t SW_SECURE_KEY_BINARY_FORMAT_HANDLER_MAGIC = 0x0A0A0A0A;
 static const uint8_t  SW_SECURE_KEY_BINARY_FORMAT_VERSION       = 0x01;
+static const uint8_t  SW_SECURE_KEY_ROOT_BINARY_FORMAT_VERSION  = 0x02;
 
 /* STRUCTURES ****************************************************************/
 
@@ -60,6 +61,7 @@ typedef struct software_secure_key_handler_context_t
 {
     cardano_object_t              base;
     cardano_buffer_t*             encrypted_data;
+    bool                          root_backed;
     cardano_get_passphrase_func_t get_passphrase;
 } software_secure_key_handler_context_t;
 
@@ -110,6 +112,7 @@ cardano_software_secure_key_handler_context_new(void)
   data->base.last_error[0] = '\0';
   data->base.deallocator   = cardano_secure_key_handler_deallocate;
   data->encrypted_data     = NULL;
+  data->root_backed        = false;
   data->get_passphrase     = NULL;
 
   return data;
@@ -191,7 +194,8 @@ serialize(
     return result;
   }
 
-  result = cardano_buffer_write(buffer, &SW_SECURE_KEY_BINARY_FORMAT_VERSION, 1);
+  const uint8_t version = context->root_backed ? SW_SECURE_KEY_ROOT_BINARY_FORMAT_VERSION : SW_SECURE_KEY_BINARY_FORMAT_VERSION;
+  result                = cardano_buffer_write(buffer, &version, 1);
 
   if (result != CARDANO_SUCCESS)
   {
@@ -306,7 +310,9 @@ bip32_get_extended_account_public_key(
   cardano_bip32_private_key_t* root_private_key    = NULL;
   cardano_bip32_private_key_t* account_private_key = NULL;
 
-  result = cardano_bip32_private_key_from_bip39_entropy(NULL, 0, cardano_buffer_get_data(decrypted_data), cardano_buffer_get_size(decrypted_data), &root_private_key);
+  result = context->root_backed
+    ? cardano_bip32_private_key_from_bytes(cardano_buffer_get_data(decrypted_data), cardano_buffer_get_size(decrypted_data), &root_private_key)
+    : cardano_bip32_private_key_from_bip39_entropy(NULL, 0, cardano_buffer_get_data(decrypted_data), cardano_buffer_get_size(decrypted_data), &root_private_key);
 
   cardano_buffer_memzero(decrypted_data);
   cardano_buffer_unref(&decrypted_data);
@@ -420,7 +426,9 @@ bip32_sign_hash(
 
   cardano_bip32_private_key_t* root_private_key = NULL;
 
-  result = cardano_bip32_private_key_from_bip39_entropy(NULL, 0, cardano_buffer_get_data(decrypted_data), cardano_buffer_get_size(decrypted_data), &root_private_key);
+  result = context->root_backed
+    ? cardano_bip32_private_key_from_bytes(cardano_buffer_get_data(decrypted_data), cardano_buffer_get_size(decrypted_data), &root_private_key)
+    : cardano_bip32_private_key_from_bip39_entropy(NULL, 0, cardano_buffer_get_data(decrypted_data), cardano_buffer_get_size(decrypted_data), &root_private_key);
 
   cardano_buffer_memzero(decrypted_data);
   cardano_buffer_unref(&decrypted_data);
@@ -983,15 +991,25 @@ ed25519_sign_sub_transaction(
   return result;
 }
 
-/* DEFINITIONS ****************************************************************/
-
-cardano_error_t
-cardano_software_secure_key_handler_new(
+/**
+ * \brief Encrypts either legacy entropy or a derived BIP32 root key.
+ * \param entropy_bytes Borrowed key material.
+ * \param entropy_bytes_len Material byte length.
+ * \param passphrase Storage encryption password.
+ * \param passphrase_len Storage password byte length.
+ * \param get_passphrase Callback for the storage password.
+ * \param root_backed Whether material is a serialized BIP32 root key.
+ * \param secure_key_handler Owned result on success.
+ * \return A native status; no input buffers are retained.
+ */
+static cardano_error_t
+new_bip32_material(
   const byte_t*                  entropy_bytes,
   size_t                         entropy_bytes_len,
   const byte_t*                  passphrase,
   size_t                         passphrase_len,
   cardano_get_passphrase_func_t  get_passphrase,
+  bool                           root_backed,
   cardano_secure_key_handler_t** secure_key_handler)
 {
   static const char*                handler_name = "BIP32 Software Secure Key Handler";
@@ -1055,6 +1073,7 @@ cardano_software_secure_key_handler_new(
   impl.type                                  = CARDANO_SECURE_KEY_HANDLER_TYPE_BIP32;
 
   context->get_passphrase = get_passphrase;
+  context->root_backed    = root_backed;
 
   impl.context = (cardano_object_t*)((void*)context);
 
@@ -1064,6 +1083,81 @@ cardano_software_secure_key_handler_new(
   {
     cardano_secure_key_handler_deallocate(context);
   }
+
+  return result;
+}
+
+/* DEFINITIONS ****************************************************************/
+
+cardano_error_t
+cardano_software_secure_key_handler_new(
+  const byte_t*                  entropy_bytes,
+  size_t                         entropy_bytes_len,
+  const byte_t*                  passphrase,
+  size_t                         passphrase_len,
+  cardano_get_passphrase_func_t  get_passphrase,
+  cardano_secure_key_handler_t** secure_key_handler)
+{
+  const size_t root_size = 96U;
+
+  if ((entropy_bytes != NULL) && (entropy_bytes_len == root_size))
+  {
+    // Its serialized form could not be told apart from an encrypted root key.
+    return CARDANO_ERROR_INVALID_ARGUMENT;
+  }
+
+  return new_bip32_material(entropy_bytes, entropy_bytes_len, passphrase, passphrase_len, get_passphrase, false, secure_key_handler);
+}
+
+cardano_error_t
+cardano_software_secure_key_handler_new_with_bip39_passphrase(
+  const byte_t*                  entropy_bytes,
+  size_t                         entropy_bytes_len,
+  const byte_t*                  derivation_passphrase,
+  size_t                         derivation_passphrase_len,
+  const byte_t*                  passphrase,
+  size_t                         passphrase_len,
+  cardano_get_passphrase_func_t  get_passphrase,
+  cardano_secure_key_handler_t** secure_key_handler)
+{
+  if (secure_key_handler == NULL)
+  {
+    return CARDANO_ERROR_POINTER_IS_NULL;
+  }
+
+  *secure_key_handler = NULL;
+
+  if ((entropy_bytes == NULL) || (passphrase == NULL) || (get_passphrase == NULL) || ((derivation_passphrase == NULL) && (derivation_passphrase_len != 0U)))
+  {
+    return CARDANO_ERROR_POINTER_IS_NULL;
+  }
+
+  if ((passphrase_len == 0U) || (passphrase_len > 128U) || ((entropy_bytes_len != 16U) && (entropy_bytes_len != 20U) && (entropy_bytes_len != 24U) && (entropy_bytes_len != 28U) && (entropy_bytes_len != 32U)))
+  {
+    return CARDANO_ERROR_INVALID_ARGUMENT;
+  }
+
+  cardano_bip32_private_key_t* root   = NULL;
+  cardano_error_t              result = cardano_bip32_private_key_from_bip39_entropy(
+    derivation_passphrase,
+    derivation_passphrase_len,
+    entropy_bytes,
+    entropy_bytes_len,
+    &root);
+
+  if (result == CARDANO_SUCCESS)
+  {
+    result = new_bip32_material(
+      cardano_bip32_private_key_get_data(root),
+      cardano_bip32_private_key_get_bytes_size(root),
+      passphrase,
+      passphrase_len,
+      get_passphrase,
+      true,
+      secure_key_handler);
+  }
+
+  cardano_bip32_private_key_unref(&root);
 
   return result;
 }
@@ -1209,7 +1303,7 @@ cardano_software_secure_key_handler_deserialize(
     return result;
   }
 
-  if (version != SW_SECURE_KEY_BINARY_FORMAT_VERSION)
+  if ((version != SW_SECURE_KEY_BINARY_FORMAT_VERSION) && (version != SW_SECURE_KEY_ROOT_BINARY_FORMAT_VERSION))
   {
     cardano_buffer_unref(&data);
 
@@ -1229,6 +1323,12 @@ cardano_software_secure_key_handler_deserialize(
   {
     cardano_buffer_unref(&data);
 
+    return CARDANO_ERROR_DECODING;
+  }
+
+  if ((version == SW_SECURE_KEY_ROOT_BINARY_FORMAT_VERSION) && (type != (uint8_t)CARDANO_SECURE_KEY_HANDLER_TYPE_BIP32))
+  {
+    cardano_buffer_unref(&data);
     return CARDANO_ERROR_DECODING;
   }
 
@@ -1256,6 +1356,18 @@ cardano_software_secure_key_handler_deserialize(
     cardano_buffer_unref(&data);
 
     return CARDANO_ERROR_OUT_OF_BOUNDS_MEMORY_READ;
+  }
+
+  // The version is not authenticated by the encryption. A root key relabelled as version 1 would be used as
+  // entropy and silently derive other keys. No version 1 material has the size of a root key, so the size
+  // tells them apart.
+  const uint32_t encrypted_root_size = 156U;
+
+  if ((version == SW_SECURE_KEY_ROOT_BINARY_FORMAT_VERSION) != (encrypted_data_size == encrypted_root_size))
+  {
+    cardano_buffer_unref(&data);
+
+    return CARDANO_ERROR_DECODING;
   }
 
   encrypted_data = cardano_buffer_new(encrypted_data_size);
@@ -1318,6 +1430,8 @@ cardano_software_secure_key_handler_deserialize(
 
     return CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
   }
+
+  context->root_backed = version == SW_SECURE_KEY_ROOT_BINARY_FORMAT_VERSION;
 
   switch ((cardano_secure_key_handler_type_t)type)
   {

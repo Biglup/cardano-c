@@ -1724,6 +1724,37 @@ TEST(cardano_tx_evaluator_native, acceptsAV2ScriptThatDoesNotReturnUnit)
   cardano_buffer_unref(&cbor);
 }
 
+TEST(cardano_tx_evaluator_native, acceptsAV2ScriptWhoseResultWouldExpandExponentially)
+{
+  // Arrange: every closure captures the previous one twice, so the result holds 60 values but its expanded term would
+  // have about 2^60 nodes. The evaluator only needs the outcome and must not expand it.
+  std::string source = "x60";
+
+  for (int i = 60; i > 0; --i)
+  {
+    const std::string previous = "x" + std::to_string(i - 1);
+    source                     = "[(lam x" + std::to_string(i) + " " + source + ") (lam z [" + previous + " " + previous + "])]";
+  }
+
+  source = "(program 1.0.0 (lam datum (lam redeemer (lam ctx [(lam x0 " + source + ") (con integer 42)]))))";
+
+  cardano_buffer_t*           cbor   = program_cbor_from_source(source.c_str(), source.size());
+  cardano_plutus_v2_script_t* script = nullptr;
+  EXPECT_EQ(cardano_plutus_v2_script_new_bytes(cardano_buffer_get_data(cbor), cardano_buffer_get_size(cbor), &script), CARDANO_SUCCESS);
+
+  cardano_utxo_list_t*   utxos = nullptr;
+  cardano_transaction_t* tx    = build_v2_spend_tx(script, &utxos);
+
+  // Act & Assert
+  expect_single_redeemer_ok(tx, utxos);
+
+  // Cleanup
+  cardano_transaction_unref(&tx);
+  cardano_utxo_list_unref(&utxos);
+  cardano_plutus_v2_script_unref(&script);
+  cardano_buffer_unref(&cbor);
+}
+
 TEST(cardano_tx_evaluator_native, failsWhenAnInputCannotBeResolved)
 {
   cardano_plutus_v3_script_t* script = build_v3_script(true);

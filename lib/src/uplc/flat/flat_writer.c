@@ -257,56 +257,41 @@ cardano_uplc_flat_writer_word(cardano_uplc_flat_writer_t* writer, const size_t v
 cardano_error_t
 cardano_uplc_flat_writer_big_word(cardano_uplc_flat_writer_t* writer, const cardano_bigint_t* magnitude)
 {
-  cardano_bigint_t* temp   = NULL;
-  cardano_error_t   result = CARDANO_SUCCESS;
-  bool              more   = true;
-
   if ((writer == NULL) || (magnitude == NULL))
   {
     return CARDANO_ERROR_POINTER_IS_NULL;
   }
 
-  result = cardano_bigint_clone(magnitude, &temp);
+  // The groups are read in place: shifting the integer once per group would take quadratic time.
+  const size_t bits   = cardano_bigint_is_zero(magnitude) ? (size_t)1 : (size_t)cardano_bigint_bit_length(magnitude);
+  size_t       offset = 0U;
 
-  if (result != CARDANO_SUCCESS)
-  {
-    return result;
-  }
-
-  while (more)
+  while (offset < bits)
   {
     uint8_t group = 0U;
 
-    for (uint8_t i = 0U; i < FLAT_WORD_GROUP_BITS; ++i)
+    for (uint8_t i = 0U; (i < FLAT_WORD_GROUP_BITS) && ((offset + i) < bits); ++i)
     {
-      if (cardano_bigint_test_bit(temp, i))
+      if (cardano_bigint_test_bit(magnitude, (uint32_t)(offset + i)))
       {
         group = (uint8_t)(group | (uint8_t)(1U << i));
       }
     }
 
-    cardano_bigint_shift_right(temp, FLAT_WORD_GROUP_BITS, temp);
+    offset += FLAT_WORD_GROUP_BITS;
 
-    if (!cardano_bigint_is_zero(temp))
+    if (offset < bits)
     {
       group = (uint8_t)(group | FLAT_WORD_CONTINUATION);
     }
-    else
-    {
-      more = false;
-    }
 
-    result = cardano_uplc_flat_writer_bits8(writer, group, FLAT_BITS_PER_BYTE);
+    const cardano_error_t result = cardano_uplc_flat_writer_bits8(writer, group, FLAT_BITS_PER_BYTE);
 
     if (result != CARDANO_SUCCESS)
     {
-      cardano_bigint_unref(&temp);
-
       return result;
     }
   }
-
-  cardano_bigint_unref(&temp);
 
   return CARDANO_SUCCESS;
 }

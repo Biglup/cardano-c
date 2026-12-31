@@ -689,3 +689,29 @@ TEST(cardano_uplc_data_deep, degenerateDepthDoesNotOverflowTheStack)
 
   cardano_uplc_arena_free(&arena);
 }
+
+TEST(cardano_uplc_int_data_charge_size, validatesAndChargesWithinTheAllowance)
+{
+  cardano_uplc_arena_t* arena = make_arena();
+  cardano_uplc_data_t*  node  = nullptr;
+  ASSERT_EQ(cardano_uplc_data_new_integer_small(arena, 7, &node), CARDANO_SUCCESS);
+
+  EXPECT_EQ(cardano_uplc_int_data_charge_size(node, nullptr), CARDANO_ERROR_POINTER_IS_NULL);
+
+  size_t remaining = 4U;
+  EXPECT_EQ(cardano_uplc_int_data_charge_size(nullptr, &remaining), CARDANO_SUCCESS);
+  EXPECT_EQ(remaining, 4U);
+  EXPECT_EQ(cardano_uplc_int_data_charge_size(node, &remaining), CARDANO_SUCCESS);
+  EXPECT_LT(remaining, 4U);
+
+  remaining = 0U;
+  EXPECT_EQ(cardano_uplc_int_data_charge_size(node, &remaining), CARDANO_ERROR_ILLEGAL_STATE);
+  EXPECT_EQ(remaining, 0U);
+
+  reset_allocators_run_count();
+  cardano_set_allocators(malloc, fail_right_away_realloc, free);
+  EXPECT_EQ(cardano_uplc_int_data_charge_size(node, &remaining), CARDANO_ERROR_MEMORY_ALLOCATION_FAILED);
+  cardano_set_allocators(malloc, realloc, free);
+
+  cardano_uplc_arena_free(&arena);
+}

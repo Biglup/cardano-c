@@ -1778,28 +1778,6 @@ deserialise_script(
 }
 
 /**
- * \brief Returns whether a script is closed, as the ledger checks before evaluating it.
- *
- * Below the Dijkstra protocol version the ledger's scope check does not visit the
- * subterms of \c constr and \c case; from Dijkstra on it visits every subterm. A
- * script that is not closed fails phase-2 validation without being evaluated.
- *
- * \param[in] program The deserialised script.
- * \param[in] protocol_major The protocol major version.
- *
- * \return \c true when the script passes the scope check, \c false otherwise.
- */
-static bool
-script_is_closed(const cardano_uplc_program_t* program, const uint64_t protocol_major)
-{
-  const cardano_uplc_scope_check_mode_t mode = (protocol_major < PRV_DIJKSTRA_PROTOCOL_MAJOR)
-    ? CARDANO_UPLC_SCOPE_CHECK_NO_CASE_CONSTR
-    : CARDANO_UPLC_SCOPE_CHECK_FULL;
-
-  return cardano_uplc_term_is_closed(program->term, mode);
-}
-
-/**
  * \brief Returns whether the result of a script is accepted.
  *
  * A Plutus V3 or V4 script only succeeds when it evaluates to the unit constant;
@@ -1808,19 +1786,19 @@ script_is_closed(const cardano_uplc_program_t* program, const uint64_t protocol_
  * accepted as they are.
  *
  * \param[in] version The language version of the script.
- * \param[in] result The discharged result term of the evaluation.
+ * \param[in] result The final value of the evaluation.
  *
  * \return \c true when the result is accepted, \c false otherwise.
  */
 static bool
-result_is_accepted(const script_version_t version, const cardano_uplc_term_t* result)
+result_is_accepted(const script_version_t version, const cardano_uplc_value_t* result)
 {
   if ((version == PRV_SCRIPT_V1) || (version == PRV_SCRIPT_V2))
   {
     return true;
   }
 
-  return (result->kind == CARDANO_UPLC_TERM_CONSTANT) && (result->as.constant->kind == CARDANO_UPLC_TYPE_UNIT);
+  return (result->kind == CARDANO_UPLC_VALUE_CONSTANT) && (result->as.constant->kind == CARDANO_UPLC_TYPE_UNIT);
 }
 
 /**
@@ -2006,15 +1984,7 @@ eval_redeemer(
 
   if (result == CARDANO_SUCCESS)
   {
-    if (!cardano_uplc_plc_version_available(uplc_lang_version(script.version), ctx->protocol_major, program->version_major, program->version_minor, program->version_patch))
-    {
-      *out_outcome = PRV_REDEEMER_SCRIPT_FAILED;
-    }
-  }
-
-  if ((result == CARDANO_SUCCESS) && (*out_outcome == PRV_REDEEMER_SUCCEEDED))
-  {
-    if (!script_is_closed(program, ctx->protocol_major))
+    if (!cardano_uplc_int_program_can_run(program, uplc_lang_version(script.version), ctx->protocol_major))
     {
       *out_outcome = PRV_REDEEMER_SCRIPT_FAILED;
     }
@@ -2033,13 +2003,13 @@ eval_redeemer(
 
     if (result == CARDANO_SUCCESS)
     {
-      result = cardano_uplc_int_evaluate_with_costs(arena, applied, &selected.model, selected.semantics, ctx->protocol_major, *remaining, &eval_result);
+      result = cardano_uplc_int_evaluate_to_value(arena, applied, &selected.model, selected.semantics, ctx->protocol_major, *remaining, &eval_result);
     }
   }
 
   if ((result == CARDANO_SUCCESS) && (*out_outcome == PRV_REDEEMER_SUCCEEDED))
   {
-    if ((eval_result.status == CARDANO_UPLC_EVAL_SUCCESS) && result_is_accepted(script.version, eval_result.result))
+    if ((eval_result.status == CARDANO_UPLC_EVAL_SUCCESS) && result_is_accepted(script.version, eval_result.value))
     {
       remaining->cpu -= eval_result.spent.cpu;
       remaining->mem -= eval_result.spent.mem;

@@ -148,6 +148,54 @@ cardano_uplc_int_evaluate_with_costs(
   cardano_uplc_budget_t            initial_budget,
   cardano_uplc_eval_result_t*      out);
 
+/**
+ * \brief Evaluates a program without discharging its final value.
+ *
+ * Behaves as \ref cardano_uplc_int_evaluate_with_costs, but on success \p out
+ * carries the final machine value and a NULL result term. All the work it does is
+ * paid for by the budget, so a script cannot make the host fail through the shape
+ * of its result. Only the byte ceiling of the arena can stop it earlier.
+ *
+ * \param[in] arena The arena that owns \p program and the final value.
+ * \param[in] program The decoded program to evaluate.
+ * \param[in] cost_model The full cost model to charge against.
+ * \param[in] semantics The builtin semantics variant.
+ * \param[in] protocol_major The major protocol version.
+ * \param[in] initial_budget The CPU and memory ceiling for the evaluation.
+ * \param[out] out The script outcome, spent budget and final value.
+ *
+ * \return \ref CARDANO_SUCCESS when the host ran the script, or a
+ *         \ref cardano_error_t host failure.
+ */
+cardano_error_t
+cardano_uplc_int_evaluate_to_value(
+  struct cardano_uplc_arena_t*     arena,
+  const cardano_uplc_program_t*    program,
+  const cardano_uplc_cost_model_t* cost_model,
+  cardano_uplc_builtin_semantics_t semantics,
+  uint64_t                         protocol_major,
+  cardano_uplc_budget_t            initial_budget,
+  cardano_uplc_eval_result_t*      out);
+
+/**
+ * \brief Converts a final machine value into a term.
+ *
+ * \param[in] arena The arena that receives the term. The term borrows constants and
+ *            subterms from the arena of \p value, which must outlive it.
+ * \param[in] value The value to convert.
+ * \param[out] out On success, the term.
+ *
+ * \return \ref CARDANO_SUCCESS on success, \ref CARDANO_ERROR_POINTER_IS_NULL if an
+ *         argument is NULL, \ref CARDANO_ERROR_MEMORY_ALLOCATION_FAILED if the arena
+ *         cannot serve a node, or \ref CARDANO_ERROR_ILLEGAL_STATE if the term is
+ *         too deep or too large.
+ */
+cardano_error_t
+cardano_uplc_int_discharge(
+  struct cardano_uplc_arena_t* arena,
+  const cardano_uplc_value_t*  value,
+  const cardano_uplc_term_t**  out);
+
 #ifdef __cplusplus
 }
 #endif /* __cplusplus */

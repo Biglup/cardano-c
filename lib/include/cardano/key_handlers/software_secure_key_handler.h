@@ -89,7 +89,8 @@ typedef int32_t (*cardano_get_passphrase_func_t)(byte_t* buffer, size_t buffer_l
  *
  * \param entropy_bytes A pointer to a buffer containing entropy bytes used to generate cryptographic key material.
  *                      This entropy should be high-quality and random.
- * \param entropy_bytes_len The length of the `entropy_bytes` buffer.
+ * \param entropy_bytes_len The length of the `entropy_bytes` buffer. BIP39 entropy is 16 to 32 bytes; 96 bytes is rejected
+ *                          because it is the size of a root key.
  * \param get_passphrase A callback function used to securely retrieve the passphrase during cryptographic operations.
  * \param passphrase A pointer to the buffer containing the passphrase, which will be used to encrypt the entropy.
  * \param passphrase_len The length of the `passphrase` buffer.
@@ -111,6 +112,35 @@ CARDANO_NODISCARD
 CARDANO_EXPORT cardano_error_t cardano_software_secure_key_handler_new(
   const byte_t*                  entropy_bytes,
   size_t                         entropy_bytes_len,
+  const byte_t*                  passphrase,
+  size_t                         passphrase_len,
+  cardano_get_passphrase_func_t  get_passphrase,
+  cardano_secure_key_handler_t** secure_key_handler);
+
+/**
+ * \brief Creates a BIP32 handler with separate derivation and storage passphrases.
+ *
+ * Encrypts the derived root in a version-2 envelope, which older readers reject.
+ * Version-1 wallets remain supported. Inputs are borrowed, not retained or erased;
+ * callers erase them after use. Temporary root keys are erased on release.
+ *
+ * \param[in] entropy_bytes BIP39 entropy.
+ * \param[in] entropy_bytes_len 16, 20, 24, 28 or 32 bytes.
+ * \param[in] derivation_passphrase Verbatim bytes; caller handles normalization. May be NULL for zero length.
+ * \param[in] derivation_passphrase_len Derivation passphrase length; zero is allowed.
+ * \param[in] passphrase Storage encryption passphrase.
+ * \param[in] passphrase_len Storage passphrase length, 1–128 bytes.
+ * \param[in] get_passphrase Callback supplying only the storage passphrase.
+ * \param[out] secure_key_handler Owned handler on success; NULL on failure.
+ *
+ * \return CARDANO_SUCCESS or a native validation, derivation, encryption or allocation error.
+ */
+CARDANO_NODISCARD
+CARDANO_EXPORT cardano_error_t cardano_software_secure_key_handler_new_with_bip39_passphrase(
+  const byte_t*                  entropy_bytes,
+  size_t                         entropy_bytes_len,
+  const byte_t*                  derivation_passphrase,
+  size_t                         derivation_passphrase_len,
   const byte_t*                  passphrase,
   size_t                         passphrase_len,
   cardano_get_passphrase_func_t  get_passphrase,

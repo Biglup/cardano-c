@@ -3000,6 +3000,95 @@ cardano_uplc_data_node_count(const cardano_uplc_data_t* data)
 }
 
 cardano_error_t
+cardano_uplc_int_data_charge_size(const cardano_uplc_data_t* data, size_t* remaining)
+{
+  walk_frame_t*   stack    = NULL;
+  size_t          capacity = 0U;
+  size_t          count    = 0U;
+  cardano_error_t result   = CARDANO_SUCCESS;
+
+  if (remaining == NULL)
+  {
+    return CARDANO_ERROR_POINTER_IS_NULL;
+  }
+
+  if (data == NULL)
+  {
+    return CARDANO_SUCCESS;
+  }
+
+  if (!walk_push(&stack, &capacity, &count, data, false))
+  {
+    return CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
+  }
+
+  while ((count > 0U) && (result == CARDANO_SUCCESS))
+  {
+    --count;
+
+    const cardano_uplc_data_t* node = stack[count].node;
+
+    if (node != NULL)
+    {
+      size_t children = 0U;
+      size_t size     = 1U;
+
+      switch (node->kind)
+      {
+        case CARDANO_UPLC_DATA_KIND_CONSTR:
+        {
+          children = node->as.constr.count;
+          break;
+        }
+        case CARDANO_UPLC_DATA_KIND_MAP:
+        {
+          children = node->as.map.count * 2U;
+          break;
+        }
+        case CARDANO_UPLC_DATA_KIND_LIST:
+        {
+          children = node->as.list.count;
+          break;
+        }
+        case CARDANO_UPLC_DATA_KIND_INTEGER:
+        {
+          size += (size_t)integer_ex_mem(node);
+          break;
+        }
+        case CARDANO_UPLC_DATA_KIND_BYTES:
+        {
+          size += (size_t)byte_string_ex_mem(node->as.bytes.size);
+          break;
+        }
+        default:
+        {
+          break;
+        }
+      }
+
+      // The children are checked before they are pushed so that the stack cannot outgrow the allowance.
+      if ((size > *remaining) || (children > (*remaining - size)))
+      {
+        result = CARDANO_ERROR_ILLEGAL_STATE;
+      }
+      else
+      {
+        *remaining -= size;
+
+        if (!push_children(node, &stack, &capacity, &count))
+        {
+          result = CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
+        }
+      }
+    }
+  }
+
+  _cardano_free(stack);
+
+  return result;
+}
+
+cardano_error_t
 cardano_uplc_data_from_cbor_bytes(
   cardano_uplc_arena_t* arena,
   const byte_t*         bytes,

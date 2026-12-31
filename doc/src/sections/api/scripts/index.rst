@@ -7,6 +7,8 @@ This section of the documentation provides an in-depth look at the various scrip
    :maxdepth: 1
 
    script
+   script_evaluation
+   script_evaluation_status
    native_script
    native_script_list
    native_script_type
