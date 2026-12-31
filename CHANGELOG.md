@@ -1,6 +1,9 @@
 Unreleased
 ---------------------
 
+V2.0.0-rc.8
+---------------------
+
 - Check the budget before a Plutus builtin runs instead of after it. A script of about 1 KB could make a builtin compare values that expand exponentially, which kept the native evaluator running long after its budget was spent.
 - Saturate the size of Plutus data instead of letting it overflow. An overflowing size gave a wrong or negative cost, so a script that must run out of budget could succeed and later redeemers could gain budget.
 - Size list and array arguments of Plutus builtins by their length, as the ledger does, instead of visiting every nested element. Cheap scripts with deeply shared nested lists no longer hang.
