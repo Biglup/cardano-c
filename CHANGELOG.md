@@ -1,6 +1,9 @@
 Unreleased
 ---------------------
 
+V2.0.0-rc.9
+---------------------
+
 - Add exact-byte signing for encrypted Ed25519 and BIP32 handlers, returning an owned public key and signature. The optional callback extends the public handler implementation struct (native ABI change).
 
 V2.0.0-rc.8
