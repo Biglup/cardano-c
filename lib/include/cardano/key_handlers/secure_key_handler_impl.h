@@ -26,6 +26,7 @@
 
 #include <cardano/crypto/bip32_public_key.h>
 #include <cardano/crypto/ed25519_public_key.h>
+#include <cardano/crypto/ed25519_signature.h>
 #include <cardano/key_handlers/account_derivation_path.h>
 #include <cardano/key_handlers/derivation_path.h>
 #include <cardano/key_handlers/secure_key_handler_type.h>
@@ -252,6 +253,28 @@ typedef cardano_error_t (*cardano_serialize_secure_key_handler_func_t)(
   cardano_secure_key_handler_impl_t* secure_key_handler_impl,
   cardano_buffer_t**                 serialized_data);
 
+/**
+ * \brief Signs exact bytes without exposing the private key.
+ *
+ * BIP32 handlers require a derivation path; Ed25519 handlers require a null path.
+ * Both outputs are newly owned on success and null on failure.
+ *
+ * \param[in] secure_key_handler_impl Handler implementation and context.
+ * \param[in] data Exact bytes to sign.
+ * \param[in] data_size Number of bytes.
+ * \param[in] path BIP32 path, or null for Ed25519.
+ * \param[out] public_key Newly owned public key.
+ * \param[out] signature Newly owned signature.
+ * \return A native status code.
+ */
+typedef cardano_error_t (*cardano_sign_data_secure_key_handler_func_t)(
+  cardano_secure_key_handler_impl_t* secure_key_handler_impl,
+  const byte_t*                      data,
+  size_t                             data_size,
+  const cardano_derivation_path_t*   path,
+  cardano_ed25519_public_key_t**     public_key,
+  cardano_ed25519_signature_t**      signature);
+
 /* STRUCTURES ****************************************************************/
 
 /**
@@ -385,6 +408,9 @@ typedef struct cardano_secure_key_handler_impl_t
      * \see cardano_serialize_secure_key_handler_func_t for more details on the function signature.
      */
     cardano_serialize_secure_key_handler_func_t serialize;
+
+    /** \brief Optional exact-byte signing callback. */
+    cardano_sign_data_secure_key_handler_func_t sign_data;
 } cardano_secure_key_handler_impl_t;
 
 #ifdef __cplusplus

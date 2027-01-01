@@ -2546,6 +2546,18 @@ TEST(cardano_software_secure_key_handler_new_with_bip39_passphrase, derivesSigns
   expect_witness_signs(witnesses, 0, public_key, public_hex, id);
   cardano_blake2b_hash_unref(&id);
   cardano_vkey_witness_set_unref(&witnesses);
+
+  const byte_t                  message[]   = { 0, 42, 0 };
+  cardano_ed25519_public_key_t* signed_key  = nullptr;
+  cardano_ed25519_signature_t*  signed_data = nullptr;
+  ASSERT_EQ(cardano_secure_key_handler_sign_data(handler, message, sizeof(message), &path, &signed_key, &signed_data), CARDANO_SUCCESS);
+  char signed_hex[65] = { 0 };
+  ASSERT_EQ(cardano_ed25519_public_key_to_hex(signed_key, signed_hex, sizeof(signed_hex)), CARDANO_SUCCESS);
+  EXPECT_STREQ(signed_hex, public_hex);
+  EXPECT_TRUE(cardano_ed25519_public_verify(signed_key, signed_data, message, sizeof(message)));
+  cardano_ed25519_signature_unref(&signed_data);
+  cardano_ed25519_public_key_unref(&signed_key);
+
   auto* sub = new_default_sub_transaction(SUB_TX_CBOR);
   ASSERT_EQ(cardano_secure_key_handler_bip32_sign_sub_transaction(handler, sub, &path, 1, &witnesses), CARDANO_SUCCESS);
   id = cardano_sub_transaction_get_id(sub);
@@ -2710,4 +2722,85 @@ TEST(cardano_software_secure_key_handler_new_with_bip39_passphrase, validatesInp
     cardano_secure_key_handler_unref(&handler);
   }
   EXPECT_TRUE(succeeded);
+}
+
+TEST(cardano_software_secure_key_handler_sign_data, signsExactBytesWithEd25519AndBip32)
+{
+  const byte_t message[] = { 0, 1, 2, 0, 255 };
+
+  for (const char* key_hex: { ED25519_NOR_PRIVATE_KEY_HEX, ED25519_PRIVATE_KEY_HEX })
+  {
+    cardano_secure_key_handler_t* handler    = new_ed25519_key_handler(key_hex, get_passphrase);
+    cardano_ed25519_public_key_t* public_key = nullptr;
+    cardano_ed25519_signature_t*  signature  = nullptr;
+
+    ASSERT_EQ(cardano_secure_key_handler_sign_data(handler, message, sizeof(message), nullptr, &public_key, &signature), CARDANO_SUCCESS);
+    ASSERT_NE(public_key, nullptr);
+    ASSERT_NE(signature, nullptr);
+    EXPECT_TRUE(cardano_ed25519_public_verify(public_key, signature, message, sizeof(message)));
+    EXPECT_FALSE(cardano_ed25519_public_verify(public_key, signature, message, sizeof(message) - 1));
+    char public_hex[65] = { 0 };
+    ASSERT_EQ(cardano_ed25519_public_key_to_hex(public_key, public_hex, sizeof(public_hex)), CARDANO_SUCCESS);
+    EXPECT_STREQ(public_hex, strlen(key_hex) == 64 ? ED25519_NOR_PUBLIC_KEY_HEX : ED25519_PUBLIC_KEY_HEX);
+
+    cardano_ed25519_public_key_unref(&public_key);
+    cardano_ed25519_signature_unref(&signature);
+    ASSERT_EQ(cardano_secure_key_handler_sign_data(handler, message, 0, nullptr, &public_key, &signature), CARDANO_SUCCESS);
+    EXPECT_TRUE(cardano_ed25519_public_verify(public_key, signature, message, 0));
+
+    cardano_ed25519_public_key_unref(&public_key);
+    cardano_ed25519_signature_unref(&signature);
+    cardano_secure_key_handler_unref(&handler);
+  }
+
+  cardano_secure_key_handler_t*   handler    = new_bip32_key_handler(get_passphrase);
+  const cardano_derivation_path_t path       = { 1852, 1815, 0, 0, 0 };
+  cardano_ed25519_public_key_t*   public_key = nullptr;
+  cardano_ed25519_signature_t*    signature  = nullptr;
+
+  ASSERT_EQ(cardano_secure_key_handler_sign_data(handler, message, sizeof(message), &path, &public_key, &signature), CARDANO_SUCCESS);
+  EXPECT_TRUE(cardano_ed25519_public_verify(public_key, signature, message, sizeof(message)));
+  char public_hex[65] = { 0 };
+  ASSERT_EQ(cardano_ed25519_public_key_to_hex(public_key, public_hex, sizeof(public_hex)), CARDANO_SUCCESS);
+  EXPECT_STREQ(public_hex, VK_WITNESS_KEY_0);
+
+  cardano_ed25519_public_key_unref(&public_key);
+  cardano_ed25519_signature_unref(&signature);
+
+  const cardano_derivation_path_t next_path = { 1852, 1815, 0, 0, 1 };
+  ASSERT_EQ(cardano_secure_key_handler_sign_data(handler, message, sizeof(message), &next_path, &public_key, &signature), CARDANO_SUCCESS);
+  ASSERT_EQ(cardano_ed25519_public_key_to_hex(public_key, public_hex, sizeof(public_hex)), CARDANO_SUCCESS);
+  EXPECT_STRNE(public_hex, VK_WITNESS_KEY_0);
+  EXPECT_TRUE(cardano_ed25519_public_verify(public_key, signature, message, sizeof(message)));
+
+  cardano_ed25519_public_key_unref(&public_key);
+  cardano_ed25519_signature_unref(&signature);
+  cardano_secure_key_handler_unref(&handler);
+}
+
+TEST(cardano_software_secure_key_handler_sign_data, rejectsInvalidPathsAndPasswords)
+{
+  const byte_t                    message[]  = { 7 };
+  cardano_ed25519_public_key_t*   public_key = nullptr;
+  cardano_ed25519_signature_t*    signature  = nullptr;
+  const cardano_derivation_path_t path       = { 1852, 1815, 0, 0, 0 };
+  const cardano_derivation_path_t too_large  = { 1852, 1815, 0, 0, 0x80000000ULL };
+
+  cardano_secure_key_handler_t* ed25519 = new_ed25519_key_handler(ED25519_NOR_PRIVATE_KEY_HEX, get_passphrase);
+  EXPECT_EQ(cardano_secure_key_handler_sign_data(ed25519, message, sizeof(message), &path, &public_key, &signature), CARDANO_ERROR_INVALID_ARGUMENT);
+  EXPECT_EQ(cardano_secure_key_handler_sign_data(ed25519, nullptr, sizeof(message), nullptr, &public_key, &signature), CARDANO_ERROR_POINTER_IS_NULL);
+  cardano_secure_key_handler_unref(&ed25519);
+
+  cardano_secure_key_handler_t* bip32 = new_bip32_key_handler(get_passphrase);
+  EXPECT_EQ(cardano_secure_key_handler_sign_data(bip32, message, sizeof(message), nullptr, &public_key, &signature), CARDANO_ERROR_INVALID_ARGUMENT);
+  EXPECT_EQ(cardano_secure_key_handler_sign_data(bip32, message, sizeof(message), &too_large, &public_key, &signature), CARDANO_ERROR_INVALID_ARGUMENT);
+  EXPECT_EQ(public_key, nullptr);
+  EXPECT_EQ(signature, nullptr);
+  cardano_secure_key_handler_unref(&bip32);
+
+  cardano_secure_key_handler_t* wrong = new_bip32_key_handler(get_invalid_passphrase);
+  EXPECT_EQ(cardano_secure_key_handler_sign_data(wrong, message, sizeof(message), &path, &public_key, &signature), CARDANO_ERROR_INVALID_PASSPHRASE);
+  EXPECT_EQ(public_key, nullptr);
+  EXPECT_EQ(signature, nullptr);
+  cardano_secure_key_handler_unref(&wrong);
 }

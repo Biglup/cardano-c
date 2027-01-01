@@ -117,6 +117,64 @@ cardano_secure_key_handler_get_name(const cardano_secure_key_handler_t* secure_k
 }
 
 cardano_error_t
+cardano_secure_key_handler_sign_data(
+  cardano_secure_key_handler_t*    secure_key_handler,
+  const byte_t*                    data,
+  size_t                           data_size,
+  const cardano_derivation_path_t* path,
+  cardano_ed25519_public_key_t**   public_key,
+  cardano_ed25519_signature_t**    signature)
+{
+  if ((secure_key_handler == NULL) || (data == NULL) || (public_key == NULL) || (signature == NULL))
+  {
+    return CARDANO_ERROR_POINTER_IS_NULL;
+  }
+
+  *public_key = NULL;
+  *signature  = NULL;
+
+  if (secure_key_handler->impl.sign_data == NULL)
+  {
+    return CARDANO_ERROR_NOT_IMPLEMENTED;
+  }
+
+  const cardano_secure_key_handler_type_t type = secure_key_handler->impl.type;
+
+  if ((type != CARDANO_SECURE_KEY_HANDLER_TYPE_BIP32) && (type != CARDANO_SECURE_KEY_HANDLER_TYPE_ED25519))
+  {
+    return CARDANO_ERROR_INVALID_ARGUMENT;
+  }
+
+  if ((type == CARDANO_SECURE_KEY_HANDLER_TYPE_BIP32) && (path == NULL))
+  {
+    return CARDANO_ERROR_INVALID_ARGUMENT;
+  }
+
+  if ((type == CARDANO_SECURE_KEY_HANDLER_TYPE_ED25519) && (path != NULL))
+  {
+    return CARDANO_ERROR_INVALID_ARGUMENT;
+  }
+
+  cardano_error_t result = secure_key_handler->impl.sign_data(&secure_key_handler->impl, data, data_size, path, public_key, signature);
+
+  if ((result == CARDANO_SUCCESS) && ((*public_key == NULL) || (*signature == NULL)))
+  {
+    result = CARDANO_ERROR_INVALID_ARGUMENT;
+  }
+
+  if (result != CARDANO_SUCCESS)
+  {
+    cardano_ed25519_public_key_unref(public_key);
+    cardano_ed25519_signature_unref(signature);
+    *public_key = NULL;
+    *signature  = NULL;
+    cardano_secure_key_handler_set_last_error(secure_key_handler, secure_key_handler->impl.error_message);
+  }
+
+  return result;
+}
+
+cardano_error_t
 cardano_secure_key_handler_bip32_sign_transaction(
   cardano_secure_key_handler_t*    secure_key_handler,
   cardano_transaction_t*           tx,

@@ -37,6 +37,10 @@ Secure Key Handler
 
 ------------
 
+.. doxygenfunction:: cardano_secure_key_handler_sign_data
+
+------------
+
 .. doxygenfunction:: cardano_secure_key_handler_unref
 
 ------------

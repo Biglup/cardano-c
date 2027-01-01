@@ -324,6 +324,32 @@ CARDANO_EXPORT cardano_error_t cardano_secure_key_handler_ed25519_get_public_key
 CARDANO_EXPORT void cardano_secure_key_handler_unref(cardano_secure_key_handler_t** secure_key_handler);
 
 /**
+ * \brief Signs exact message bytes with an encrypted or external key handler.
+ *
+ * Supply a derivation path for BIP32 handlers and a null path for Ed25519 handlers.
+ * The returned public key and signature are owned by the caller. This operation
+ * signs the bytes verbatim, including an empty message; it does not construct a
+ * transaction witness or a CIP-8 envelope. Unsupported handlers return
+ * \ref CARDANO_ERROR_NOT_IMPLEMENTED.
+ *
+ * \param[in] secure_key_handler Handler holding the key.
+ * \param[in] data Message bytes; must be non-null even when \p data_size is zero.
+ * \param[in] data_size Number of message bytes.
+ * \param[in] path Five-level BIP32 path, or null for Ed25519.
+ * \param[out] public_key Newly owned public key on success.
+ * \param[out] signature Newly owned signature on success.
+ * \return A native status code; outputs are null on failure.
+ */
+CARDANO_NODISCARD
+CARDANO_EXPORT cardano_error_t cardano_secure_key_handler_sign_data(
+  cardano_secure_key_handler_t*    secure_key_handler,
+  const byte_t*                    data,
+  size_t                           data_size,
+  const cardano_derivation_path_t* path,
+  cardano_ed25519_public_key_t**   public_key,
+  cardano_ed25519_signature_t**    signature);
+
+/**
  * \brief Increases the reference count of the cardano_secure_key_handler_t object.
  *
  * This function is used to manually increment the reference count of an cardano_secure_key_handler_t

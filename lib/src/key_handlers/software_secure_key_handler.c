@@ -742,6 +742,137 @@ ed25519_get_public_key(
   return result;
 }
 
+/* Decrypt only for the signing call, then release every private-key object. */
+static cardano_error_t
+software_sign_data(
+  cardano_secure_key_handler_impl_t* secure_key_handler_impl,
+  const byte_t*                      data,
+  size_t                             data_size,
+  const cardano_derivation_path_t*   path,
+  cardano_ed25519_public_key_t**     public_key,
+  cardano_ed25519_signature_t**      signature)
+{
+  if ((secure_key_handler_impl == NULL) || (data == NULL) || (public_key == NULL) || (signature == NULL))
+  {
+    return CARDANO_ERROR_POINTER_IS_NULL;
+  }
+
+  *public_key = NULL;
+  *signature  = NULL;
+
+  software_secure_key_handler_context_t* context = (software_secure_key_handler_context_t*)((void*)secure_key_handler_impl->context);
+
+  if ((context == NULL) || (context->encrypted_data == NULL) || (context->get_passphrase == NULL))
+  {
+    return CARDANO_ERROR_POINTER_IS_NULL;
+  }
+
+  const bool bip32 = secure_key_handler_impl->type == CARDANO_SECURE_KEY_HANDLER_TYPE_BIP32;
+
+  if ((bip32 && (path == NULL)) || (!bip32 && (path != NULL)))
+  {
+    return CARDANO_ERROR_INVALID_ARGUMENT;
+  }
+
+  if (bip32 && ((path->purpose >= 0x80000000ULL) || (path->coin_type >= 0x80000000ULL)))
+  {
+    return CARDANO_ERROR_INVALID_ARGUMENT;
+  }
+
+  if (bip32 && ((path->account >= 0x80000000ULL) || (path->role >= 0x80000000ULL) || (path->index >= 0x80000000ULL)))
+  {
+    return CARDANO_ERROR_INVALID_ARGUMENT;
+  }
+
+  byte_t                         passphrase[128] = { 0 };
+  cardano_buffer_t*              decrypted_data  = NULL;
+  cardano_bip32_private_key_t*   root_key        = NULL;
+  cardano_bip32_private_key_t*   child_key       = NULL;
+  cardano_ed25519_private_key_t* private_key     = NULL;
+  cardano_error_t                result          = CARDANO_SUCCESS;
+
+  const int32_t pass_len = context->get_passphrase(passphrase, sizeof(passphrase));
+
+  if ((pass_len <= 0) || (pass_len > 128))
+  {
+    result = CARDANO_ERROR_INVALID_PASSPHRASE;
+  }
+  else
+  {
+    result = cardano_crypto_emip3_decrypt(
+      cardano_buffer_get_data(context->encrypted_data),
+      cardano_buffer_get_size(context->encrypted_data),
+      passphrase,
+      (size_t)pass_len,
+      &decrypted_data);
+  }
+
+  sodium_memzero(passphrase, sizeof(passphrase));
+
+  if (result == CARDANO_SUCCESS)
+  {
+    if (bip32)
+    {
+      result = context->root_backed
+        ? cardano_bip32_private_key_from_bytes(cardano_buffer_get_data(decrypted_data), cardano_buffer_get_size(decrypted_data), &root_key)
+        : cardano_bip32_private_key_from_bip39_entropy(NULL, 0, cardano_buffer_get_data(decrypted_data), cardano_buffer_get_size(decrypted_data), &root_key);
+
+      if (result == CARDANO_SUCCESS)
+      {
+        const uint32_t indices[5] = {
+          cardano_bip32_harden((uint32_t)path->purpose),
+          cardano_bip32_harden((uint32_t)path->coin_type),
+          cardano_bip32_harden((uint32_t)path->account),
+          (uint32_t)path->role,
+          (uint32_t)path->index
+        };
+
+        result = cardano_bip32_private_key_derive(root_key, indices, 5, &child_key);
+      }
+
+      if (result == CARDANO_SUCCESS)
+      {
+        result = cardano_bip32_private_key_to_ed25519_key(child_key, &private_key);
+      }
+    }
+    else if (cardano_buffer_get_size(decrypted_data) == 64U)
+    {
+      result = cardano_ed25519_private_key_from_extended_bytes(cardano_buffer_get_data(decrypted_data), cardano_buffer_get_size(decrypted_data), &private_key);
+    }
+    else
+    {
+      result = cardano_ed25519_private_key_from_normal_bytes(cardano_buffer_get_data(decrypted_data), cardano_buffer_get_size(decrypted_data), &private_key);
+    }
+  }
+
+  cardano_buffer_memzero(decrypted_data);
+  cardano_buffer_unref(&decrypted_data);
+
+  if (result == CARDANO_SUCCESS)
+  {
+    result = cardano_ed25519_private_key_sign(private_key, data, data_size, signature);
+
+    if (result == CARDANO_SUCCESS)
+    {
+      result = cardano_ed25519_private_key_get_public_key(private_key, public_key);
+    }
+  }
+
+  cardano_ed25519_private_key_unref(&private_key);
+  cardano_bip32_private_key_unref(&child_key);
+  cardano_bip32_private_key_unref(&root_key);
+
+  if (result != CARDANO_SUCCESS)
+  {
+    cardano_ed25519_public_key_unref(public_key);
+    cardano_ed25519_signature_unref(signature);
+    *public_key = NULL;
+    *signature  = NULL;
+  }
+
+  return result;
+}
+
 /**
  * \brief Signs a hash using the Ed25519 private key.
  *
@@ -1070,6 +1201,7 @@ new_bip32_material(
   impl.ed25519_sign_transaction              = NULL;
   impl.ed25519_sign_sub_transaction          = NULL;
   impl.serialize                             = serialize;
+  impl.sign_data                             = software_sign_data;
   impl.type                                  = CARDANO_SECURE_KEY_HANDLER_TYPE_BIP32;
 
   context->get_passphrase = get_passphrase;
@@ -1223,6 +1355,7 @@ cardano_software_secure_key_handler_ed25519_new(
   impl.ed25519_sign_transaction              = ed25519_sign_transaction;
   impl.ed25519_sign_sub_transaction          = ed25519_sign_sub_transaction;
   impl.serialize                             = serialize;
+  impl.sign_data                             = software_sign_data;
   impl.type                                  = CARDANO_SECURE_KEY_HANDLER_TYPE_ED25519;
 
   context->get_passphrase = get_passphrase;
@@ -1446,6 +1579,7 @@ cardano_software_secure_key_handler_deserialize(
       impl.ed25519_sign_transaction              = ed25519_sign_transaction;
       impl.ed25519_sign_sub_transaction          = ed25519_sign_sub_transaction;
       impl.serialize                             = serialize;
+      impl.sign_data                             = software_sign_data;
 
       context->get_passphrase = get_passphrase;
       context->encrypted_data = encrypted_data;
@@ -1467,6 +1601,7 @@ cardano_software_secure_key_handler_deserialize(
       impl.ed25519_sign_transaction              = NULL;
       impl.ed25519_sign_sub_transaction          = NULL;
       impl.serialize                             = serialize;
+      impl.sign_data                             = software_sign_data;
 
       context->get_passphrase = get_passphrase;
       context->encrypted_data = encrypted_data;
