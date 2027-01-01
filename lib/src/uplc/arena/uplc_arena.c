@@ -202,7 +202,7 @@ grow_arena(cardano_uplc_arena_t* arena, const size_t min_capacity)
 
     if (spare->capacity >= min_capacity)
     {
-      *spare_link   = spare->next;
+      *spare_link = spare->next;
       open_block(arena, spare);
 
       return spare;
@@ -261,14 +261,14 @@ cardano_uplc_int_arena_new_with_ceiling(const size_t block_size, const size_t by
     return CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
   }
 
-  result->blocks       = NULL;
-  result->spares       = NULL;
-  result->unrefs       = NULL;
+  result->blocks        = NULL;
+  result->spares        = NULL;
+  result->unrefs        = NULL;
   result->cursor        = NULL;
   result->limit         = NULL;
   result->retired_bytes = 0U;
-  result->block_size   = (block_size == 0U) ? ARENA_DEFAULT_BLOCK_SIZE : block_size;
-  result->byte_ceiling = byte_ceiling;
+  result->block_size    = (block_size == 0U) ? ARENA_DEFAULT_BLOCK_SIZE : block_size;
+  result->byte_ceiling  = byte_ceiling;
 
   *arena = result;
 
@@ -465,8 +465,8 @@ cardano_uplc_arena_reset(cardano_uplc_arena_t* arena)
     block = next;
   }
 
-  arena->blocks     = NULL;
+  arena->blocks        = NULL;
   arena->retired_bytes = 0U;
-  arena->cursor = NULL;
-  arena->limit = NULL;
+  arena->cursor        = NULL;
+  arena->limit         = NULL;
 }

@@ -52,20 +52,20 @@
  */
 typedef enum
 {
-  FLAT_TYPE_TAG_INTEGER = 0,
-  FLAT_TYPE_TAG_BYTE_STRING = 1,
-  FLAT_TYPE_TAG_STRING = 2,
-  FLAT_TYPE_TAG_UNIT = 3,
-  FLAT_TYPE_TAG_BOOL = 4,
-  FLAT_TYPE_TAG_LIST = 5,
-  FLAT_TYPE_TAG_PAIR = 6,
-  FLAT_TYPE_TAG_APPLY = 7,
-  FLAT_TYPE_TAG_DATA = 8,
-  FLAT_TYPE_TAG_BLS_G1 = 9,
-  FLAT_TYPE_TAG_BLS_G2 = 10,
+  FLAT_TYPE_TAG_INTEGER       = 0,
+  FLAT_TYPE_TAG_BYTE_STRING   = 1,
+  FLAT_TYPE_TAG_STRING        = 2,
+  FLAT_TYPE_TAG_UNIT          = 3,
+  FLAT_TYPE_TAG_BOOL          = 4,
+  FLAT_TYPE_TAG_LIST          = 5,
+  FLAT_TYPE_TAG_PAIR          = 6,
+  FLAT_TYPE_TAG_APPLY         = 7,
+  FLAT_TYPE_TAG_DATA          = 8,
+  FLAT_TYPE_TAG_BLS_G1        = 9,
+  FLAT_TYPE_TAG_BLS_G2        = 10,
   FLAT_TYPE_TAG_BLS_ML_RESULT = 11,
-  FLAT_TYPE_TAG_ARRAY = 12,
-  FLAT_TYPE_TAG_VALUE = 13
+  FLAT_TYPE_TAG_ARRAY         = 12,
+  FLAT_TYPE_TAG_VALUE         = 13
 } type_tag_t;
 
 /**
@@ -82,16 +82,16 @@ static const uint8_t FLAT_TYPE_TAG_BITS = 4U;
  */
 typedef enum
 {
-  FLAT_TERM_TAG_VAR = 0,
-  FLAT_TERM_TAG_DELAY = 1,
-  FLAT_TERM_TAG_LAMBDA = 2,
-  FLAT_TERM_TAG_APPLY = 3,
+  FLAT_TERM_TAG_VAR      = 0,
+  FLAT_TERM_TAG_DELAY    = 1,
+  FLAT_TERM_TAG_LAMBDA   = 2,
+  FLAT_TERM_TAG_APPLY    = 3,
   FLAT_TERM_TAG_CONSTANT = 4,
-  FLAT_TERM_TAG_FORCE = 5,
-  FLAT_TERM_TAG_ERROR = 6,
-  FLAT_TERM_TAG_BUILTIN = 7,
-  FLAT_TERM_TAG_CONSTR = 8,
-  FLAT_TERM_TAG_CASE = 9
+  FLAT_TERM_TAG_FORCE    = 5,
+  FLAT_TERM_TAG_ERROR    = 6,
+  FLAT_TERM_TAG_BUILTIN  = 7,
+  FLAT_TERM_TAG_CONSTR   = 8,
+  FLAT_TERM_TAG_CASE     = 9
 } term_tag_t;
 
 /**
@@ -193,16 +193,16 @@ static const decode_rules_t UNRESTRICTED_RULES = { true, false, CARDANO_UPLC_LAN
  * The entries of the list, pair, apply and array tags are zero and never used.
  */
 static const cardano_uplc_type_t LEAF_TYPES[] = {
-  [FLAT_TYPE_TAG_INTEGER] = { CARDANO_UPLC_TYPE_INTEGER, NULL, NULL },
-  [FLAT_TYPE_TAG_BYTE_STRING] = { CARDANO_UPLC_TYPE_BYTE_STRING, NULL, NULL },
-  [FLAT_TYPE_TAG_STRING] = { CARDANO_UPLC_TYPE_STRING, NULL, NULL },
-  [FLAT_TYPE_TAG_UNIT] = { CARDANO_UPLC_TYPE_UNIT, NULL, NULL },
-  [FLAT_TYPE_TAG_BOOL] = { CARDANO_UPLC_TYPE_BOOL, NULL, NULL },
-  [FLAT_TYPE_TAG_DATA] = { CARDANO_UPLC_TYPE_DATA, NULL, NULL },
-  [FLAT_TYPE_TAG_BLS_G1] = { CARDANO_UPLC_TYPE_BLS_G1, NULL, NULL },
-  [FLAT_TYPE_TAG_BLS_G2] = { CARDANO_UPLC_TYPE_BLS_G2, NULL, NULL },
+  [FLAT_TYPE_TAG_INTEGER]       = { CARDANO_UPLC_TYPE_INTEGER, NULL, NULL },
+  [FLAT_TYPE_TAG_BYTE_STRING]   = { CARDANO_UPLC_TYPE_BYTE_STRING, NULL, NULL },
+  [FLAT_TYPE_TAG_STRING]        = { CARDANO_UPLC_TYPE_STRING, NULL, NULL },
+  [FLAT_TYPE_TAG_UNIT]          = { CARDANO_UPLC_TYPE_UNIT, NULL, NULL },
+  [FLAT_TYPE_TAG_BOOL]          = { CARDANO_UPLC_TYPE_BOOL, NULL, NULL },
+  [FLAT_TYPE_TAG_DATA]          = { CARDANO_UPLC_TYPE_DATA, NULL, NULL },
+  [FLAT_TYPE_TAG_BLS_G1]        = { CARDANO_UPLC_TYPE_BLS_G1, NULL, NULL },
+  [FLAT_TYPE_TAG_BLS_G2]        = { CARDANO_UPLC_TYPE_BLS_G2, NULL, NULL },
   [FLAT_TYPE_TAG_BLS_ML_RESULT] = { CARDANO_UPLC_TYPE_BLS_ML_RESULT, NULL, NULL },
-  [FLAT_TYPE_TAG_VALUE] = { CARDANO_UPLC_TYPE_VALUE, NULL, NULL }
+  [FLAT_TYPE_TAG_VALUE]         = { CARDANO_UPLC_TYPE_VALUE, NULL, NULL }
 };
 
 /**
@@ -276,7 +276,8 @@ read_blocks(
       total  += length;
       blocks += 1U;
     }
-  } while (length > 0U);
+  }
+  while (length > 0U);
 
   reader->byte_pos = end;
   *size            = total;
@@ -546,8 +547,7 @@ parse_type(
   const size_t                depth,
   const cardano_uplc_type_t** type)
 {
-  uint8_t                  tag    = 0U;
-  cardano_error_t          result = CARDANO_SUCCESS;
+  uint8_t tag = 0U;
 
   if (depth > FLAT_TYPE_MAX_DEPTH)
   {
@@ -577,6 +577,7 @@ parse_type(
       {
         const cardano_uplc_type_t*     element   = NULL;
         cardano_uplc_type_t*           built     = NULL;
+        cardano_error_t                result    = CARDANO_SUCCESS;
         const cardano_uplc_type_kind_t container = (applied == FLAT_TYPE_TAG_LIST) ? CARDANO_UPLC_TYPE_LIST : CARDANO_UPLC_TYPE_ARRAY;
 
         // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
@@ -614,9 +615,10 @@ parse_type(
         *index += 1U;
 
         {
-          const cardano_uplc_type_t* fst   = NULL;
-          const cardano_uplc_type_t* snd   = NULL;
-          cardano_uplc_type_t*       built = NULL;
+          const cardano_uplc_type_t* fst    = NULL;
+          const cardano_uplc_type_t* snd    = NULL;
+          cardano_uplc_type_t*       built  = NULL;
+          cardano_error_t            result = CARDANO_SUCCESS;
 
           // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
           result = parse_type(arena, tags, tag_count, index, depth + 1U, &fst);

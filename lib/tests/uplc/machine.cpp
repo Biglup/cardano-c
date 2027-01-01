@@ -34,7 +34,6 @@
 #include "../../src/uplc/data/uplc_data.h"
 #include "../../src/uplc/machine/uplc_env.h"
 #include "../../src/uplc/machine/uplc_frame.h"
-#include "../../src/uplc/machine/uplc_state_kind.h"
 #include "../../src/uplc/machine/uplc_value.h"
 #include "../../src/uplc/syntax/text_parser.h"
 
@@ -93,13 +92,6 @@ new_error_term(cardano_uplc_arena_t* arena)
 }
 
 /* UNIT TESTS - STATE AND BUDGET ********************************************/
-
-TEST(cardano_uplc_machine_state, kindsHaveTheExpectedValues)
-{
-  EXPECT_EQ(static_cast<int>(CARDANO_UPLC_STATE_COMPUTE), 0);
-  EXPECT_EQ(static_cast<int>(CARDANO_UPLC_STATE_RETURN), 1);
-  EXPECT_EQ(static_cast<int>(CARDANO_UPLC_STATE_DONE), 2);
-}
 
 TEST(cardano_uplc_machine_budget, holdsSignedValuesThatMayGoNegative)
 {

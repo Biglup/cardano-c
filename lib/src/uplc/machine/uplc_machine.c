@@ -308,9 +308,9 @@ apply_builtin(
     return PRV_STEP_SCRIPT_ERROR;
   }
 
-  const size_t                 arg_count   = builtin->as.builtin.arg_count;
-  const size_t                 arity       = (size_t)CARDANO_UPLC_INT_BUILTIN_ARITY[func];
-  const size_t                 force_count = (size_t)CARDANO_UPLC_INT_BUILTIN_FORCE_COUNT[func];
+  const size_t arg_count   = builtin->as.builtin.arg_count;
+  const size_t arity       = (size_t)CARDANO_UPLC_INT_BUILTIN_ARITY[func];
+  const size_t force_count = (size_t)CARDANO_UPLC_INT_BUILTIN_FORCE_COUNT[func];
 
   if ((builtin->as.builtin.forces < force_count) || (arg_count >= arity))
   {
@@ -583,7 +583,7 @@ case_on_constant(
 
       if (constant->as.list.count > (size_t)0)
       {
-        cardano_uplc_constant_t*    tail_constant = NULL;
+        cardano_uplc_constant_t* tail_constant = NULL;
 
         *host_error = constant_value(machine, constant->as.list.items[0], &fields[0]);
 
@@ -658,8 +658,8 @@ case_on_constant(
 
     case CARDANO_UPLC_TYPE_DATA:
     {
-      const cardano_uplc_data_t*  data = constant->as.data;
-      cardano_uplc_constant_t*    fields_constant = NULL;
+      const cardano_uplc_data_t* data            = constant->as.data;
+      cardano_uplc_constant_t*   fields_constant = NULL;
 
       if (!machine->case_on_data || (data->kind != CARDANO_UPLC_DATA_KIND_CONSTR))
       {
@@ -889,6 +889,7 @@ run_machine(
 
     while ((value == NULL) && (function == NULL))
     {
+      // cppcheck-suppress nullPointerRedundantCheck; Reason: the return loop below only ends with a term
       switch (term->kind)
       {
         case CARDANO_UPLC_TERM_VAR:
@@ -1182,11 +1183,11 @@ run_machine(
 
           case CARDANO_UPLC_FRAME_CASES:
           {
-            const cardano_uplc_term_t*         cases           = top->as.term;
+            const cardano_uplc_term_t*         cases              = top->as.term;
             const cardano_uplc_value_t*        constant_fields[2] = { NULL, NULL };
-            const cardano_uplc_value_t* const* fields          = constant_fields;
-            size_t                             field_count     = (size_t)0;
-            size_t                             branch          = (size_t)0;
+            const cardano_uplc_value_t* const* fields             = constant_fields;
+            size_t                             field_count        = (size_t)0;
+            size_t                             branch             = (size_t)0;
 
             env = top->env;
 

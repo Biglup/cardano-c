@@ -931,25 +931,19 @@ result_bytes_take(
 }
 
 /**
- * \brief Builds a boolean result value.
+ * \brief Gives a boolean result.
  *
- * \param[in] arena The arena the result is allocated from.
- * \param[in] value The boolean value.
- * \param[out] out On success, the constant value; left untouched on failure.
+ * \param[in] value The boolean.
+ * \param[out] out The boolean value, which is shared and needs no allocation.
  *
- * \return \ref CARDANO_SUCCESS on success or a propagated allocation error.
+ * \return \ref CARDANO_UPLC_BUILTIN_OUTCOME_OK.
  */
-static cardano_error_t
-result_bool(
-  struct cardano_uplc_arena_t* arena,
-  bool                         value,
-  const cardano_uplc_value_t** out)
+static cardano_uplc_int_builtin_outcome_t
+result_bool(const bool value, const cardano_uplc_value_t** out)
 {
-  (void)arena;
-
   *out = &BOOL_VALUES[value ? 1 : 0];
 
-  return CARDANO_SUCCESS;
+  return CARDANO_UPLC_BUILTIN_OUTCOME_OK;
 }
 
 /**
@@ -1656,7 +1650,6 @@ body_int_div(
  * \param[in] func The comparison builtin to run.
  * \param[in] args The two saturated argument values.
  * \param[out] out_result On success, the boolean result value.
- * \param[out] host_error Set to a host error on allocation failure.
  *
  * \return The script-visible outcome.
  */
@@ -1665,8 +1658,7 @@ body_int_compare(
   struct cardano_uplc_arena_t*       arena,
   cardano_uplc_builtin_t             func,
   const cardano_uplc_value_t* const* args,
-  const cardano_uplc_value_t**       out_result,
-  cardano_error_t*                   host_error)
+  const cardano_uplc_value_t**       out_result)
 {
   int_view_t              a     = { false, 0, NULL };
   int_view_t              b     = { false, 0, NULL };
@@ -1707,9 +1699,7 @@ body_int_compare(
     value = (cmp <= 0);
   }
 
-  *host_error = result_bool(arena, value, out_result);
-
-  return (*host_error == CARDANO_SUCCESS) ? CARDANO_UPLC_BUILTIN_OUTCOME_OK : CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
+  return result_bool(value, out_result);
 }
 
 /**
@@ -2224,21 +2214,17 @@ body_index_byte_string(
  * \c lessThanEqualsByteString, each producing a boolean from a lexicographic
  * comparison of the two byte strings.
  *
- * \param[in] arena The arena the result is allocated from.
  * \param[in] func The comparison builtin to run.
  * \param[in] args The two saturated argument values.
  * \param[out] out_result On success, the boolean result value.
- * \param[out] host_error Set to a host error on allocation failure.
  *
  * \return The script-visible outcome.
  */
 static cardano_uplc_int_builtin_outcome_t
 body_byte_string_compare(
-  struct cardano_uplc_arena_t*       arena,
   cardano_uplc_builtin_t             func,
   const cardano_uplc_value_t* const* args,
-  const cardano_uplc_value_t**       out_result,
-  cardano_error_t*                   host_error)
+  const cardano_uplc_value_t**       out_result)
 {
   cardano_uplc_byte_view_t lhs   = { NULL, 0U };
   cardano_uplc_byte_view_t rhs   = { NULL, 0U };
@@ -2269,9 +2255,7 @@ body_byte_string_compare(
     value = (cmp <= 0);
   }
 
-  *host_error = result_bool(arena, value, out_result);
-
-  return (*host_error == CARDANO_SUCCESS) ? CARDANO_UPLC_BUILTIN_OUTCOME_OK : CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
+  return result_bool(value, out_result);
 }
 
 /* BITWISE BODIES **********************************************************/
@@ -2450,7 +2434,6 @@ resolve_bit(uint64_t bit_index, size_t length, size_t* byte_pos, unsigned int* b
  * \param[in] arena The arena the result is allocated from.
  * \param[in] args The two saturated argument values (byte string, bit index).
  * \param[out] out_result On success, the boolean result value.
- * \param[out] host_error Set to a host error on allocation failure.
  *
  * \return The script-visible outcome.
  */
@@ -2458,8 +2441,7 @@ static cardano_uplc_int_builtin_outcome_t
 body_read_bit(
   struct cardano_uplc_arena_t*       arena,
   const cardano_uplc_value_t* const* args,
-  const cardano_uplc_value_t**       out_result,
-  cardano_error_t*                   host_error)
+  const cardano_uplc_value_t**       out_result)
 {
   cardano_uplc_byte_view_t bytes      = { NULL, 0U };
   const cardano_bigint_t*  bit_index  = NULL;
@@ -2494,9 +2476,7 @@ body_read_bit(
 
   value = (((bytes.data[byte_pos] >> bit_offset) & 1U) == 1U);
 
-  *host_error = result_bool(arena, value, out_result);
-
-  return (*host_error == CARDANO_SUCCESS) ? CARDANO_UPLC_BUILTIN_OUTCOME_OK : CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
+  return result_bool(value, out_result);
 }
 
 /**
@@ -3485,19 +3465,15 @@ body_append_string(
 /**
  * \brief Runs \c equalsString: tests two UTF-8 text strings for equality.
  *
- * \param[in] arena The arena the result is allocated from.
  * \param[in] args The two saturated argument values.
  * \param[out] out_result On success, the boolean result value.
- * \param[out] host_error Set to a host error on allocation failure.
  *
  * \return The script-visible outcome.
  */
 static cardano_uplc_int_builtin_outcome_t
 body_equals_string(
-  struct cardano_uplc_arena_t*       arena,
   const cardano_uplc_value_t* const* args,
-  const cardano_uplc_value_t**       out_result,
-  cardano_error_t*                   host_error)
+  const cardano_uplc_value_t**       out_result)
 {
   cardano_uplc_byte_view_t lhs = { NULL, 0U };
   cardano_uplc_byte_view_t rhs = { NULL, 0U };
@@ -3507,9 +3483,7 @@ body_equals_string(
     return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
   }
 
-  *host_error = result_bool(arena, (lhs.size == rhs.size) && (byte_view_compare(lhs.data, lhs.size, rhs.data, rhs.size) == 0), out_result);
-
-  return (*host_error == CARDANO_SUCCESS) ? CARDANO_UPLC_BUILTIN_OUTCOME_OK : CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
+  return result_bool((lhs.size == rhs.size) && (byte_view_compare(lhs.data, lhs.size, rhs.data, rhs.size) == 0), out_result);
 }
 
 /**
@@ -3839,19 +3813,15 @@ body_tail_list(
 /**
  * \brief Runs \c nullList: whether a list is empty, as a boolean.
  *
- * \param[in] arena The arena the result is allocated from.
  * \param[in] args The single saturated argument value.
  * \param[out] out_result On success, the boolean result value.
- * \param[out] host_error Set to a host error on allocation failure.
  *
  * \return The script-visible outcome.
  */
 static cardano_uplc_int_builtin_outcome_t
 body_null_list(
-  struct cardano_uplc_arena_t*       arena,
   const cardano_uplc_value_t* const* args,
-  const cardano_uplc_value_t**       out_result,
-  cardano_error_t*                   host_error)
+  const cardano_uplc_value_t**       out_result)
 {
   size_t count = 0U;
 
@@ -3860,9 +3830,7 @@ body_null_list(
     return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
   }
 
-  *host_error = result_bool(arena, count == 0U, out_result);
-
-  return (*host_error == CARDANO_SUCCESS) ? CARDANO_UPLC_BUILTIN_OUTCOME_OK : CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
+  return result_bool(count == 0U, out_result);
 }
 
 /* DATA BODIES ************************************************************/
@@ -4751,19 +4719,15 @@ body_choose_data(
 /**
  * \brief Runs \c equalsData: tests two data values for structural equality.
  *
- * \param[in] arena The arena the result is allocated from.
  * \param[in] args The two saturated argument values.
  * \param[out] out_result On success, the boolean result value.
- * \param[out] host_error Set to a host error on allocation failure.
  *
  * \return The script-visible outcome.
  */
 static cardano_uplc_int_builtin_outcome_t
 body_equals_data(
-  struct cardano_uplc_arena_t*       arena,
   const cardano_uplc_value_t* const* args,
-  const cardano_uplc_value_t**       out_result,
-  cardano_error_t*                   host_error)
+  const cardano_uplc_value_t**       out_result)
 {
   const cardano_uplc_data_t* lhs = NULL;
   const cardano_uplc_data_t* rhs = NULL;
@@ -4773,9 +4737,7 @@ body_equals_data(
     return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
   }
 
-  *host_error = result_bool(arena, cardano_uplc_data_equals(lhs, rhs), out_result);
-
-  return (*host_error == CARDANO_SUCCESS) ? CARDANO_UPLC_BUILTIN_OUTCOME_OK : CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
+  return result_bool(cardano_uplc_data_equals(lhs, rhs), out_result);
 }
 
 /**
@@ -5107,7 +5069,6 @@ body_ripemd_160(
  * script error. With valid lengths the result is the boolean verification
  * outcome; a verification failure is a \c false result, not an error.
  *
- * \param[in] arena The arena the result is allocated from.
  * \param[in] args The three saturated argument values (public key, message, signature).
  * \param[out] out_result On success, the boolean result value.
  * \param[out] host_error Set to a host error on allocation failure.
@@ -5116,7 +5077,6 @@ body_ripemd_160(
  */
 static cardano_uplc_int_builtin_outcome_t
 body_verify_ed25519(
-  struct cardano_uplc_arena_t*       arena,
   const cardano_uplc_value_t* const* args,
   const cardano_uplc_value_t**       out_result,
   cardano_error_t*                   host_error)
@@ -5175,9 +5135,7 @@ body_verify_ed25519(
   cardano_ed25519_public_key_unref(&key);
   cardano_ed25519_signature_unref(&signature);
 
-  *host_error = result_bool(arena, valid, out_result);
-
-  return (*host_error == CARDANO_SUCCESS) ? CARDANO_UPLC_BUILTIN_OUTCOME_OK : CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
+  return result_bool(valid, out_result);
 }
 
 /**
@@ -5190,19 +5148,15 @@ body_verify_ed25519(
  * signatures whose S component is not in low-S form, so a high-S signature is a
  * \c false result rather than \c true.
  *
- * \param[in] arena The arena the result is allocated from.
  * \param[in] args The three saturated argument values (public key, message, signature).
  * \param[out] out_result On success, the boolean result value.
- * \param[out] host_error Set to a host error on allocation failure.
  *
  * \return The script-visible outcome.
  */
 static cardano_uplc_int_builtin_outcome_t
 body_verify_ecdsa(
-  struct cardano_uplc_arena_t*       arena,
   const cardano_uplc_value_t* const* args,
-  const cardano_uplc_value_t**       out_result,
-  cardano_error_t*                   host_error)
+  const cardano_uplc_value_t**       out_result)
 {
   cardano_uplc_byte_view_t  key_bytes = { NULL, 0U };
   cardano_uplc_byte_view_t  msg_bytes = { NULL, 0U };
@@ -5233,9 +5187,7 @@ body_verify_ecdsa(
 
   valid = (secp256k1_ecdsa_verify(secp256k1_context_static, &signature, msg_bytes.data, &pubkey) == 1);
 
-  *host_error = result_bool(arena, valid, out_result);
-
-  return (*host_error == CARDANO_SUCCESS) ? CARDANO_UPLC_BUILTIN_OUTCOME_OK : CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
+  return result_bool(valid, out_result);
 }
 
 /**
@@ -5246,19 +5198,15 @@ body_verify_ecdsa(
  * message of the ECDSA builtin the Schnorr message is of arbitrary length. With
  * well-formed key and signature the result is the boolean verification outcome.
  *
- * \param[in] arena The arena the result is allocated from.
  * \param[in] args The three saturated argument values (public key, message, signature).
  * \param[out] out_result On success, the boolean result value.
- * \param[out] host_error Set to a host error on allocation failure.
  *
  * \return The script-visible outcome.
  */
 static cardano_uplc_int_builtin_outcome_t
 body_verify_schnorr(
-  struct cardano_uplc_arena_t*       arena,
   const cardano_uplc_value_t* const* args,
-  const cardano_uplc_value_t**       out_result,
-  cardano_error_t*                   host_error)
+  const cardano_uplc_value_t**       out_result)
 {
   cardano_uplc_byte_view_t key_bytes = { NULL, 0U };
   cardano_uplc_byte_view_t msg_bytes = { NULL, 0U };
@@ -5289,9 +5237,7 @@ body_verify_schnorr(
 
   valid = (secp256k1_schnorrsig_verify(secp256k1_context_static, sig_bytes.data, msg_data, msg_size, &pubkey) == 1);
 
-  *host_error = result_bool(arena, valid, out_result);
-
-  return (*host_error == CARDANO_SUCCESS) ? CARDANO_UPLC_BUILTIN_OUTCOME_OK : CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
+  return result_bool(valid, out_result);
 }
 
 /* BLS12-381 HELPERS ********************************************************/
@@ -5603,19 +5549,15 @@ body_bls_g1_scalar_mul(
 /**
  * \brief Runs \c bls12_381_G1_equal: equality of two G1 points.
  *
- * \param[in] arena The arena the result is allocated from.
  * \param[in] args The two G1 argument values.
  * \param[out] out_result On success, the boolean result value.
- * \param[out] host_error Set to a host error on allocation failure.
  *
  * \return The script-visible outcome.
  */
 static cardano_uplc_int_builtin_outcome_t
 body_bls_g1_equal(
-  struct cardano_uplc_arena_t*       arena,
   const cardano_uplc_value_t* const* args,
-  const cardano_uplc_value_t**       out_result,
-  cardano_error_t*                   host_error)
+  const cardano_uplc_value_t**       out_result)
 {
   const void* a = NULL;
   const void* b = NULL;
@@ -5625,9 +5567,7 @@ body_bls_g1_equal(
     return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
   }
 
-  *host_error = result_bool(arena, blst_p1_is_equal((const blst_p1*)a, (const blst_p1*)b), out_result);
-
-  return (*host_error == CARDANO_SUCCESS) ? CARDANO_UPLC_BUILTIN_OUTCOME_OK : CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
+  return result_bool(blst_p1_is_equal((const blst_p1*)a, (const blst_p1*)b), out_result);
 }
 
 /**
@@ -5889,19 +5829,15 @@ body_bls_g2_scalar_mul(
 /**
  * \brief Runs \c bls12_381_G2_equal: equality of two G2 points.
  *
- * \param[in] arena The arena the result is allocated from.
  * \param[in] args The two G2 argument values.
  * \param[out] out_result On success, the boolean result value.
- * \param[out] host_error Set to a host error on allocation failure.
  *
  * \return The script-visible outcome.
  */
 static cardano_uplc_int_builtin_outcome_t
 body_bls_g2_equal(
-  struct cardano_uplc_arena_t*       arena,
   const cardano_uplc_value_t* const* args,
-  const cardano_uplc_value_t**       out_result,
-  cardano_error_t*                   host_error)
+  const cardano_uplc_value_t**       out_result)
 {
   const void* a = NULL;
   const void* b = NULL;
@@ -5911,9 +5847,7 @@ body_bls_g2_equal(
     return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
   }
 
-  *host_error = result_bool(arena, blst_p2_is_equal((const blst_p2*)a, (const blst_p2*)b), out_result);
-
-  return (*host_error == CARDANO_SUCCESS) ? CARDANO_UPLC_BUILTIN_OUTCOME_OK : CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
+  return result_bool(blst_p2_is_equal((const blst_p2*)a, (const blst_p2*)b), out_result);
 }
 
 /**
@@ -6128,19 +6062,15 @@ body_bls_mul_ml_result(
 /**
  * \brief Runs \c bls12_381_finalVerify: the final-exponentiation pairing check.
  *
- * \param[in] arena The arena the result is allocated from.
  * \param[in] args The two ML-result argument values.
  * \param[out] out_result On success, the boolean result value.
- * \param[out] host_error Set to a host error on allocation failure.
  *
  * \return The script-visible outcome.
  */
 static cardano_uplc_int_builtin_outcome_t
 body_bls_final_verify(
-  struct cardano_uplc_arena_t*       arena,
   const cardano_uplc_value_t* const* args,
-  const cardano_uplc_value_t**       out_result,
-  cardano_error_t*                   host_error)
+  const cardano_uplc_value_t**       out_result)
 {
   const void* a = NULL;
   const void* b = NULL;
@@ -6150,9 +6080,7 @@ body_bls_final_verify(
     return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
   }
 
-  *host_error = result_bool(arena, blst_fp12_finalverify((const blst_fp12*)a, (const blst_fp12*)b), out_result);
-
-  return (*host_error == CARDANO_SUCCESS) ? CARDANO_UPLC_BUILTIN_OUTCOME_OK : CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
+  return result_bool(blst_fp12_finalverify((const blst_fp12*)a, (const blst_fp12*)b), out_result);
 }
 
 /* ARRAY AND LIST V4 BODIES ************************************************/
@@ -7391,7 +7319,6 @@ value_has_negative(const cardano_uplc_constant_t* value, bool* malformed)
  * \param[in] arena The arena the result is allocated from.
  * \param[in] args The covering value and the required value.
  * \param[out] out_result On success, the boolean result.
- * \param[out] host_error Set to a host error on allocation failure.
  *
  * \return The script-visible outcome.
  */
@@ -7399,8 +7326,7 @@ static cardano_uplc_int_builtin_outcome_t
 body_value_contains(
   struct cardano_uplc_arena_t*       arena,
   const cardano_uplc_value_t* const* args,
-  const cardano_uplc_value_t**       out_result,
-  cardano_error_t*                   host_error)
+  const cardano_uplc_value_t**       out_result)
 {
   const cardano_uplc_constant_t* covering  = NULL;
   const cardano_uplc_constant_t* required  = NULL;
@@ -7458,9 +7384,7 @@ body_value_contains(
     }
   }
 
-  *host_error = result_bool(arena, contains, out_result);
-
-  return (*host_error == CARDANO_SUCCESS) ? CARDANO_UPLC_BUILTIN_OUTCOME_OK : CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
+  return result_bool(contains, out_result);
 }
 
 /**
@@ -8698,7 +8622,7 @@ cardano_uplc_int_builtin_run(
     case CARDANO_UPLC_BUILTIN_LESS_THAN_INTEGER:
     case CARDANO_UPLC_BUILTIN_LESS_THAN_EQUALS_INTEGER:
     {
-      return body_int_compare(arena, func, args, out_result, host_error);
+      return body_int_compare(arena, func, args, out_result);
     }
     case CARDANO_UPLC_BUILTIN_EXP_MOD_INTEGER:
     {
@@ -8728,7 +8652,7 @@ cardano_uplc_int_builtin_run(
     case CARDANO_UPLC_BUILTIN_LESS_THAN_BYTE_STRING:
     case CARDANO_UPLC_BUILTIN_LESS_THAN_EQUALS_BYTE_STRING:
     {
-      return body_byte_string_compare(arena, func, args, out_result, host_error);
+      return body_byte_string_compare(func, args, out_result);
     }
     case CARDANO_UPLC_BUILTIN_AND_BYTE_STRING:
     case CARDANO_UPLC_BUILTIN_OR_BYTE_STRING:
@@ -8742,7 +8666,7 @@ cardano_uplc_int_builtin_run(
     }
     case CARDANO_UPLC_BUILTIN_READ_BIT:
     {
-      return body_read_bit(arena, args, out_result, host_error);
+      return body_read_bit(arena, args, out_result);
     }
     case CARDANO_UPLC_BUILTIN_WRITE_BITS:
     {
@@ -8782,7 +8706,7 @@ cardano_uplc_int_builtin_run(
     }
     case CARDANO_UPLC_BUILTIN_EQUALS_STRING:
     {
-      return body_equals_string(arena, args, out_result, host_error);
+      return body_equals_string(args, out_result);
     }
     case CARDANO_UPLC_BUILTIN_ENCODE_UTF8:
     {
@@ -8830,7 +8754,7 @@ cardano_uplc_int_builtin_run(
     }
     case CARDANO_UPLC_BUILTIN_NULL_LIST:
     {
-      return body_null_list(arena, args, out_result, host_error);
+      return body_null_list(args, out_result);
     }
     case CARDANO_UPLC_BUILTIN_CHOOSE_DATA:
     {
@@ -8878,7 +8802,7 @@ cardano_uplc_int_builtin_run(
     }
     case CARDANO_UPLC_BUILTIN_EQUALS_DATA:
     {
-      return body_equals_data(arena, args, out_result, host_error);
+      return body_equals_data(args, out_result);
     }
     case CARDANO_UPLC_BUILTIN_MK_PAIR_DATA:
     {
@@ -8910,7 +8834,7 @@ cardano_uplc_int_builtin_run(
     }
     case CARDANO_UPLC_BUILTIN_VERIFY_ED25519_SIGNATURE:
     {
-      return body_verify_ed25519(arena, args, out_result, host_error);
+      return body_verify_ed25519(args, out_result, host_error);
     }
     case CARDANO_UPLC_BUILTIN_SHA3_256:
     {
@@ -8926,11 +8850,11 @@ cardano_uplc_int_builtin_run(
     }
     case CARDANO_UPLC_BUILTIN_VERIFY_ECDSA_SECP256K1_SIGNATURE:
     {
-      return body_verify_ecdsa(arena, args, out_result, host_error);
+      return body_verify_ecdsa(args, out_result);
     }
     case CARDANO_UPLC_BUILTIN_VERIFY_SCHNORR_SECP256K1_SIGNATURE:
     {
-      return body_verify_schnorr(arena, args, out_result, host_error);
+      return body_verify_schnorr(args, out_result);
     }
     case CARDANO_UPLC_BUILTIN_BLS12_381_G1_ADD:
     {
@@ -8946,7 +8870,7 @@ cardano_uplc_int_builtin_run(
     }
     case CARDANO_UPLC_BUILTIN_BLS12_381_G1_EQUAL:
     {
-      return body_bls_g1_equal(arena, args, out_result, host_error);
+      return body_bls_g1_equal(args, out_result);
     }
     case CARDANO_UPLC_BUILTIN_BLS12_381_G1_COMPRESS:
     {
@@ -8974,7 +8898,7 @@ cardano_uplc_int_builtin_run(
     }
     case CARDANO_UPLC_BUILTIN_BLS12_381_G2_EQUAL:
     {
-      return body_bls_g2_equal(arena, args, out_result, host_error);
+      return body_bls_g2_equal(args, out_result);
     }
     case CARDANO_UPLC_BUILTIN_BLS12_381_G2_COMPRESS:
     {
@@ -8998,7 +8922,7 @@ cardano_uplc_int_builtin_run(
     }
     case CARDANO_UPLC_BUILTIN_BLS12_381_FINAL_VERIFY:
     {
-      return body_bls_final_verify(arena, args, out_result, host_error);
+      return body_bls_final_verify(args, out_result);
     }
     case CARDANO_UPLC_BUILTIN_DROP_LIST:
     {
@@ -9038,7 +8962,7 @@ cardano_uplc_int_builtin_run(
     }
     case CARDANO_UPLC_BUILTIN_VALUE_CONTAINS:
     {
-      return body_value_contains(arena, args, out_result, host_error);
+      return body_value_contains(arena, args, out_result);
     }
     case CARDANO_UPLC_BUILTIN_VALUE_DATA:
     {
@@ -9086,8 +9010,7 @@ cardano_uplc_int_data_list_from_nodes(
   const size_t                      count,
   cardano_uplc_constant_t**         out)
 {
-  const cardano_uplc_constant_t** items     = NULL;
-  size_t                          i         = 0U;
+  const cardano_uplc_constant_t** items = NULL;
 
   if (count > 0U)
   {
@@ -9108,7 +9031,7 @@ cardano_uplc_int_data_list_from_nodes(
 
     constants = (cardano_uplc_constant_t*)((void*)&items[count]);
 
-    for (i = 0U; i < count; ++i)
+    for (size_t i = 0U; i < count; ++i)
     {
       if (nodes[i] == NULL)
       {
