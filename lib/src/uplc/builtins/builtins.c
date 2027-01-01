@@ -26,6 +26,7 @@
 #include "builtins.h"
 
 #include "../../allocators.h"
+#include "../../common/bigint_internal.h"
 #include "../arena/uplc_arena.h"
 #include "../arena/uplc_arena_inline.h"
 #include "../ast/uplc_int.h"
@@ -1588,8 +1589,7 @@ body_int_div(
   int_view_t              b         = { false, 0, NULL };
   const cardano_bigint_t* lhs       = NULL;
   const cardano_bigint_t* rhs       = NULL;
-  cardano_bigint_t*       quotient  = NULL;
-  cardano_bigint_t*       remainder = NULL;
+  cardano_bigint_t*       result    = NULL;
   bool                    want_quot = (func == CARDANO_UPLC_BUILTIN_DIVIDE_INTEGER) || (func == CARDANO_UPLC_BUILTIN_QUOTIENT_INTEGER);
   bool                    is_floor  = (func == CARDANO_UPLC_BUILTIN_DIVIDE_INTEGER) || (func == CARDANO_UPLC_BUILTIN_MOD_INTEGER);
 
@@ -1632,40 +1632,16 @@ body_int_div(
     return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
   }
 
-  *host_error = cardano_bigint_from_int(0, &quotient);
-
-  if (*host_error == CARDANO_SUCCESS)
-  {
-    *host_error = cardano_bigint_from_int(0, &remainder);
-  }
+  *host_error = cardano_bigint_from_int(0, &result);
 
   if (*host_error != CARDANO_SUCCESS)
   {
-    cardano_bigint_unref(&quotient);
-    cardano_bigint_unref(&remainder);
-
     return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
   }
 
-  if (is_floor)
-  {
-    floor_div_mod(lhs, rhs, quotient, remainder);
-  }
-  else
-  {
-    cardano_bigint_divide_and_reminder(lhs, rhs, quotient, remainder);
-  }
+  cardano_int_bigint_divide(lhs, rhs, is_floor, want_quot, result);
 
-  if (want_quot)
-  {
-    cardano_bigint_unref(&remainder);
-    *host_error = result_integer(arena, quotient, out_result);
-  }
-  else
-  {
-    cardano_bigint_unref(&quotient);
-    *host_error = result_integer(arena, remainder, out_result);
-  }
+  *host_error = result_integer(arena, result, out_result);
 
   return (*host_error == CARDANO_SUCCESS) ? CARDANO_UPLC_BUILTIN_OUTCOME_OK : CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
 }
