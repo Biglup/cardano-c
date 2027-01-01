@@ -923,3 +923,41 @@ TEST(cardano_secure_key_handler_serialize, returnsSuccessIfSerializeIsImplemente
   cardano_buffer_unref(&serialized_data);
   cardano_secure_key_handler_unref(&secure_key_handler);
 }
+
+TEST(cardano_secure_key_handler_sign_data, rejectsMissingInputsAndUnsupportedCallback)
+{
+  cardano_secure_key_handler_t* handler    = nullptr;
+  cardano_ed25519_public_key_t* public_key = nullptr;
+  cardano_ed25519_signature_t*  signature  = nullptr;
+  const byte_t                  message[]  = { 1 };
+
+  ASSERT_EQ(cardano_secure_key_handler_new(cardano_empty_secure_key_handler_impl_new(), &handler), CARDANO_SUCCESS);
+  EXPECT_EQ(cardano_secure_key_handler_sign_data(nullptr, message, sizeof(message), nullptr, &public_key, &signature), CARDANO_ERROR_POINTER_IS_NULL);
+  EXPECT_EQ(cardano_secure_key_handler_sign_data(handler, nullptr, sizeof(message), nullptr, &public_key, &signature), CARDANO_ERROR_POINTER_IS_NULL);
+  EXPECT_EQ(cardano_secure_key_handler_sign_data(handler, message, sizeof(message), nullptr, nullptr, &signature), CARDANO_ERROR_POINTER_IS_NULL);
+  EXPECT_EQ(cardano_secure_key_handler_sign_data(handler, message, sizeof(message), nullptr, &public_key, nullptr), CARDANO_ERROR_POINTER_IS_NULL);
+  EXPECT_EQ(cardano_secure_key_handler_sign_data(handler, message, sizeof(message), nullptr, &public_key, &signature), CARDANO_ERROR_NOT_IMPLEMENTED);
+  EXPECT_EQ(public_key, nullptr);
+  EXPECT_EQ(signature, nullptr);
+  cardano_secure_key_handler_unref(&handler);
+}
+
+TEST(cardano_secure_key_handler_sign_data, rejectsIncompleteCallbackOutput)
+{
+  cardano_secure_key_handler_impl_t impl = cardano_empty_secure_key_handler_impl_new();
+  impl.sign_data                         = [](cardano_secure_key_handler_impl_t*, const byte_t*, size_t, const cardano_derivation_path_t*, cardano_ed25519_public_key_t**, cardano_ed25519_signature_t**) -> cardano_error_t
+  {
+    return CARDANO_SUCCESS;
+  };
+
+  cardano_secure_key_handler_t* handler    = nullptr;
+  cardano_ed25519_public_key_t* public_key = nullptr;
+  cardano_ed25519_signature_t*  signature  = nullptr;
+  const byte_t                  message[]  = { 1 };
+
+  ASSERT_EQ(cardano_secure_key_handler_new(impl, &handler), CARDANO_SUCCESS);
+  EXPECT_EQ(cardano_secure_key_handler_sign_data(handler, message, sizeof(message), nullptr, &public_key, &signature), CARDANO_ERROR_INVALID_ARGUMENT);
+  EXPECT_EQ(public_key, nullptr);
+  EXPECT_EQ(signature, nullptr);
+  cardano_secure_key_handler_unref(&handler);
+}
