@@ -23,7 +23,7 @@
 
 #include "uplc_value.h"
 
-#include "../arena/uplc_arena.h"
+#include "../arena/uplc_arena_inline.h"
 
 #include <stddef.h>
 
@@ -37,9 +37,9 @@
  * \return The new value, or NULL if the arena cannot serve the node.
  */
 static cardano_uplc_value_t*
-alloc_value(cardano_uplc_arena_t* arena)
+alloc_value(cardano_uplc_arena_t* arena, const size_t payload_size)
 {
-  cardano_uplc_value_t* value = (cardano_uplc_value_t*)cardano_uplc_arena_alloc(arena, sizeof(cardano_uplc_value_t), 0U);
+  cardano_uplc_value_t* value = (cardano_uplc_value_t*)cardano_uplc_int_arena_node(arena, offsetof(cardano_uplc_value_t, as) + payload_size);
 
   if (value != NULL)
   {
@@ -64,7 +64,7 @@ cardano_uplc_value_new_constant(
     return CARDANO_ERROR_POINTER_IS_NULL;
   }
 
-  result = alloc_value(arena);
+  result = alloc_value(arena, sizeof(result->as.constant));
 
   if (result == NULL)
   {
@@ -93,7 +93,7 @@ cardano_uplc_value_new_delay(
     return CARDANO_ERROR_POINTER_IS_NULL;
   }
 
-  result = alloc_value(arena);
+  result = alloc_value(arena, sizeof(result->as.delay));
 
   if (result == NULL)
   {
@@ -123,7 +123,7 @@ cardano_uplc_value_new_lambda(
     return CARDANO_ERROR_POINTER_IS_NULL;
   }
 
-  result = alloc_value(arena);
+  result = alloc_value(arena, sizeof(result->as.lambda));
 
   if (result == NULL)
   {
@@ -160,7 +160,7 @@ cardano_uplc_value_new_builtin(
     return CARDANO_ERROR_INVALID_ARGUMENT;
   }
 
-  result = alloc_value(arena);
+  result = alloc_value(arena, sizeof(result->as.builtin));
 
   if (result == NULL)
   {
@@ -198,7 +198,7 @@ cardano_uplc_value_new_constr(
     return CARDANO_ERROR_INVALID_ARGUMENT;
   }
 
-  result = alloc_value(arena);
+  result = alloc_value(arena, sizeof(result->as.constr));
 
   if (result == NULL)
   {

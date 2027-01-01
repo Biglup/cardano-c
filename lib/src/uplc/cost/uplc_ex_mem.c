@@ -333,8 +333,15 @@ cardano_uplc_value_ex_mem(
     }
   }
 
-  // cppcheck-suppress misra-c2012-11.8; Reason: interfacing a non-const-correct API
-  ((cardano_uplc_value_t*)((void*)value))->ex_mem = total;
+  /*
+   * The size of a string depends on the semantics variant, and the value of a
+   * literal term outlives one evaluation, so string sizes are not cached.
+   */
+  if ((value->kind != CARDANO_UPLC_VALUE_CONSTANT) || (value->as.constant->kind != CARDANO_UPLC_TYPE_STRING))
+  {
+    // cppcheck-suppress misra-c2012-11.8; Reason: interfacing a non-const-correct API
+    ((cardano_uplc_value_t*)((void*)value))->ex_mem = total;
+  }
 
   return total;
 }

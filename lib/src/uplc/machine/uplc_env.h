@@ -26,7 +26,7 @@
 
 #include "uplc_value.h"
 
-#include "../arena/uplc_arena.h"
+#include "../arena/uplc_arena_inline.h"
 #include <cardano/error.h>
 #include <cardano/typedefs.h>
 

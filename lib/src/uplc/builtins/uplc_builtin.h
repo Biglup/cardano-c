@@ -214,6 +214,20 @@ typedef enum
 #define CARDANO_UPLC_BUILTIN_COUNT 106
 
 /**
+ * \brief The number of arguments of each builtin, indexed by tag.
+ *
+ * Module-internal: the evaluator reads it directly for tags it has checked.
+ */
+extern const uint8_t CARDANO_UPLC_INT_BUILTIN_ARITY[CARDANO_UPLC_BUILTIN_COUNT];
+
+/**
+ * \brief The number of forces each builtin takes, indexed by tag.
+ *
+ * Module-internal: the evaluator reads it directly for tags it has checked.
+ */
+extern const uint8_t CARDANO_UPLC_INT_BUILTIN_FORCE_COUNT[CARDANO_UPLC_BUILTIN_COUNT];
+
+/**
  * \brief Returns the number of term arguments a builtin must be applied to before
  *        it can run.
  *

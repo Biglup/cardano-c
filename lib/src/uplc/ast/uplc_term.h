@@ -59,6 +59,24 @@ typedef struct cardano_uplc_term_t
         const cardano_uplc_constant_t*    constant;
         cardano_uplc_builtin_t            builtin;
 
+        /**
+         * \brief The machine value of a CONSTANT or BUILTIN term, built with the term.
+         *
+         * Evaluating such a term always yields the same value, so the machine returns
+         * this one instead of allocating. \c constant and \c builtin start the same
+         * way as \c as.constant and \c as.builtin.
+         */
+        struct
+        {
+            // cppcheck-suppress misra-c2012-19.2; Reason: tagged union is the VM value and cost-shape representation
+            union
+            {
+                const cardano_uplc_constant_t* constant;
+                cardano_uplc_builtin_t         builtin;
+            } source;
+            const struct cardano_uplc_value_t* value;
+        } literal;
+
         struct
         {
             const struct cardano_uplc_term_t* function;

@@ -23,6 +23,9 @@
 
 #include "uplc_term.h"
 
+#include "../arena/uplc_arena_inline.h"
+#include "../machine/uplc_value.h"
+
 #include "../arena/uplc_arena.h"
 
 #include <stddef.h>
@@ -40,9 +43,42 @@
 static cardano_uplc_term_t*
 alloc_term(cardano_uplc_arena_t* arena)
 {
-  cardano_uplc_term_t* term = (cardano_uplc_term_t*)cardano_uplc_arena_alloc(arena, sizeof(cardano_uplc_term_t), 0U);
+  cardano_uplc_term_t* term = (cardano_uplc_term_t*)cardano_uplc_int_arena_node(arena, sizeof(cardano_uplc_term_t));
 
   return term;
+}
+
+/**
+ * \brief Allocates a literal term together with the machine value it evaluates to.
+ *
+ * \param[in] arena The arena to allocate from.
+ * \param[in] kind The kind of the value.
+ * \param[out] value On success, the value, with its kind and size cache set.
+ *
+ * \return The term, or NULL when the arena cannot serve it.
+ */
+static cardano_uplc_term_t*
+alloc_literal(cardano_uplc_arena_t* arena, const cardano_uplc_value_kind_t kind, cardano_uplc_value_t** value)
+{
+  typedef struct
+  {
+      cardano_uplc_term_t  term;
+      cardano_uplc_value_t value;
+  } literal_t;
+
+  literal_t* literal = (literal_t*)cardano_uplc_int_arena_node(arena, sizeof(literal_t));
+
+  if (literal == NULL)
+  {
+    return NULL;
+  }
+
+  literal->value.kind   = kind;
+  literal->value.ex_mem = CARDANO_UPLC_VALUE_EX_MEM_UNCOMPUTED;
+
+  *value = &literal->value;
+
+  return &literal->term;
 }
 
 /**
@@ -245,22 +281,26 @@ cardano_uplc_term_new_constant(
   const cardano_uplc_constant_t* constant,
   cardano_uplc_term_t**          term)
 {
-  cardano_uplc_term_t* result = NULL;
+  cardano_uplc_term_t*  result = NULL;
+  cardano_uplc_value_t* value  = NULL;
 
   if ((arena == NULL) || (constant == NULL) || (term == NULL))
   {
     return CARDANO_ERROR_POINTER_IS_NULL;
   }
 
-  result = alloc_term(arena);
+  result = alloc_literal(arena, CARDANO_UPLC_VALUE_CONSTANT, &value);
 
   if (result == NULL)
   {
     return CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
   }
 
-  result->kind        = CARDANO_UPLC_TERM_CONSTANT;
-  result->as.constant = constant;
+  value->as.constant = constant;
+
+  result->kind                       = CARDANO_UPLC_TERM_CONSTANT;
+  result->as.literal.source.constant = constant;
+  result->as.literal.value           = value;
 
   *term = result;
 
@@ -327,22 +367,29 @@ cardano_uplc_term_new_builtin(
   cardano_uplc_builtin_t builtin,
   cardano_uplc_term_t**  term)
 {
-  cardano_uplc_term_t* result = NULL;
+  cardano_uplc_term_t*  result = NULL;
+  cardano_uplc_value_t* value  = NULL;
 
   if ((arena == NULL) || (term == NULL))
   {
     return CARDANO_ERROR_POINTER_IS_NULL;
   }
 
-  result = alloc_term(arena);
+  result = alloc_literal(arena, CARDANO_UPLC_VALUE_BUILTIN, &value);
 
   if (result == NULL)
   {
     return CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
   }
 
-  result->kind       = CARDANO_UPLC_TERM_BUILTIN;
-  result->as.builtin = builtin;
+  value->as.builtin.func      = builtin;
+  value->as.builtin.forces    = 0U;
+  value->as.builtin.args      = NULL;
+  value->as.builtin.arg_count = 0U;
+
+  result->kind                      = CARDANO_UPLC_TERM_BUILTIN;
+  result->as.literal.source.builtin = builtin;
+  result->as.literal.value          = value;
 
   *term = result;
 

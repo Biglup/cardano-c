@@ -33,14 +33,27 @@
 #include "../cost/uplc_step_accumulator.h"
 
 #include "uplc_env.h"
+#include "uplc_env_inline.h"
 #include "uplc_frame.h"
 #include "uplc_frame_kind.h"
 #include "uplc_machine.h"
-#include "uplc_state_kind.h"
 #include "uplc_value.h"
 #include "uplc_value_kind.h"
 
 #include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+/**
+ * \brief Keeps a cold path out of the evaluator loop.
+ */
+#if defined(__GNUC__) || defined(__clang__)
+#define PRV_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define PRV_NOINLINE __declspec(noinline)
+#else
+#define PRV_NOINLINE
+#endif
 
 /* CONSTANTS *****************************************************************/
 
@@ -79,17 +92,14 @@ static const uint32_t CASE_ON_DATA_PLC_VERSION_MINOR = 2U;
 /* MACHINE LOOP **************************************************************/
 
 /**
- * \brief The classification of a single CEK transition.
+ * \brief The classification of a run or of one of its slower transitions.
  *
- * A transition either advances the machine, finishes it, or hits a normal Plutus
- * failure (the error term, a bad application, an out-of-range index, a missing
- * branch, or an unimplemented builtin) reported as a script error. Host failures
- * (allocation) are reported separately through a \ref cardano_error_t out-param,
- * not through this enum.
+ * Host failures (allocation) are reported separately through a
+ * \ref cardano_error_t out-param together with \ref PRV_STEP_SCRIPT_ERROR.
  */
 typedef enum
 {
-  /** \brief The state was advanced; keep looping. */
+  /** \brief The transition succeeded; keep going. */
   PRV_STEP_CONTINUE = 0,
   /** \brief The machine reached Done; the result value is ready to discharge. */
   PRV_STEP_DONE = 1,
@@ -101,607 +111,264 @@ typedef enum
    * Distinct from \ref PRV_STEP_SCRIPT_ERROR: the script did not fail, the VM
    * just does not run that builtin.
    */
-  PRV_STEP_UNSUPPORTED_BUILTIN = 3
+  PRV_STEP_UNSUPPORTED_BUILTIN = 3,
+  /** \brief The spent budget passed the limit. */
+  PRV_STEP_OUT_OF_BUDGET = 4
 } step_outcome_t;
 
 /**
- * \brief A CEK machine state: a Compute, a Return, or a Done.
- *
- * Compute carries the term, its environment and the continuation; Return carries
- * the value and the continuation; Done carries only the final value. The active
- * fields are selected by \c kind.
+ * \brief Initial capacity of the continuation stack, in frames.
  */
-typedef struct
+enum
 {
-    cardano_uplc_state_kind_t   kind;
-    const cardano_uplc_frame_t* ctx;
-    const cardano_uplc_env_t*   env;
-    const cardano_uplc_term_t*  term;
-    const cardano_uplc_value_t* value;
-} state_t;
+  PRV_INITIAL_STACK_CAPACITY = 128
+};
 
 /**
- * \brief The mutable context threaded through every transition.
+ * \brief The largest number of arguments a builtin takes.
+ */
+enum
+{
+  PRV_MAX_BUILTIN_ARITY = 6
+};
+
+/**
+ * \brief The context of a run.
  *
- * Holds the arena every interior node is allocated from, the step/budget
- * accumulator, and the initial budget used to test exhaustion. It also carries
- * the full cost model (machine-step costs plus the per-builtin costing functions)
- * and the builtin semantics variant; the step loop reads its machine-step costs
- * through the accumulator, and the saturated-builtin path reads \c cost_model.builtins
- * and \c semantics to charge builtin costs. \c protocol_major decides whether
- * \c case may scrutinise a constant, and \c case_on_data whether that constant may
- * be a Data value.
+ * \c stack_base and \c stack_end delimit the continuation stack, which lives in
+ * \c arena. \c protocol_major decides whether \c case may scrutinise a constant,
+ * and \c case_on_data whether that constant may be a Data value.
  */
 typedef struct
 {
-    cardano_uplc_arena_t*            arena;
-    cardano_uplc_step_accumulator_t  acc;
-    cardano_uplc_budget_t            initial;
-    cardano_uplc_cost_model_t        cost_model;
-    cardano_uplc_builtin_semantics_t semantics;
-    uint64_t                         protocol_major;
-    bool                             case_on_data;
+    cardano_uplc_arena_t*               arena;
+    cardano_uplc_step_accumulator_t     acc;
+    cardano_uplc_budget_t               initial;
+    const cardano_uplc_builtin_costs_t* builtin_costs;
+    cardano_uplc_builtin_semantics_t    semantics;
+    uint64_t                            protocol_major;
+    bool                                case_on_data;
+    cardano_uplc_frame_t*               stack_base;
+    cardano_uplc_frame_t*               stack_end;
 } machine_t;
 
 /**
- * \brief Charges one machine step and, on host failure, reports it.
+ * \brief Moves the continuation stack to a larger array.
  *
- * \param[in,out] machine The machine whose accumulator is charged.
- * \param[in] kind The step kind to charge.
+ * \param[in,out] machine The machine.
+ * \param[in] top One past the last frame in use.
+ * \param[in] extra The number of free frames needed above \p top.
  *
- * \return \ref CARDANO_SUCCESS on success, propagating any accumulator failure.
+ * \return The position of \p top in the new array, or NULL when the arena cannot
+ *         serve it.
  */
-static cardano_error_t
-charge_step(machine_t* machine, cardano_uplc_step_kind_t kind)
+static PRV_NOINLINE cardano_uplc_frame_t*
+grow_stack(machine_t* machine, const cardano_uplc_frame_t* top, const size_t extra)
 {
-  return cardano_uplc_step_accumulator_step(&machine->acc, kind);
-}
+  const size_t used     = (size_t)(top - machine->stack_base);
+  size_t       capacity = (size_t)(machine->stack_end - machine->stack_base) * (size_t)2;
 
-/**
- * \brief Computes a term in an environment under a continuation.
- *
- * Implements the Compute half of the CEK transition for every term form, charging
- * the matching step and producing the next state.
- *
- * \param[in,out] machine The machine context.
- * \param[in] ctx The continuation the result returns into.
- * \param[in] env The environment the term is computed in.
- * \param[in] term The term to compute.
- * \param[out] next On \ref PRV_STEP_CONTINUE, the next state.
- * \param[out] host_error On a host failure, the error code; \ref CARDANO_SUCCESS
- *             otherwise.
- *
- * \return The transition outcome.
- */
-static step_outcome_t
-run_compute_state(
-  machine_t*                  machine,
-  const cardano_uplc_frame_t* ctx,
-  const cardano_uplc_env_t*   env,
-  const cardano_uplc_term_t*  term,
-  state_t*                    next,
-  cardano_error_t*            host_error)
-{
-  *host_error = CARDANO_SUCCESS;
-
-  switch (term->kind)
+  if (capacity < (size_t)PRV_INITIAL_STACK_CAPACITY)
   {
-    case CARDANO_UPLC_TERM_VAR:
-    {
-      const cardano_uplc_value_t* value = NULL;
-
-      *host_error = charge_step(machine, CARDANO_UPLC_STEP_KIND_VAR);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return PRV_STEP_SCRIPT_ERROR;
-      }
-
-      if (cardano_uplc_env_lookup(env, term->as.var_index, &value) != CARDANO_SUCCESS)
-      {
-        return PRV_STEP_SCRIPT_ERROR;
-      }
-
-      next->kind  = CARDANO_UPLC_STATE_RETURN;
-      next->ctx   = ctx;
-      next->value = value;
-
-      return PRV_STEP_CONTINUE;
-    }
-
-    case CARDANO_UPLC_TERM_DELAY:
-    {
-      cardano_uplc_value_t* value = NULL;
-
-      *host_error = charge_step(machine, CARDANO_UPLC_STEP_KIND_DELAY);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return PRV_STEP_SCRIPT_ERROR;
-      }
-
-      *host_error = cardano_uplc_value_new_delay(machine->arena, term->as.unary, env, &value);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return PRV_STEP_SCRIPT_ERROR;
-      }
-
-      next->kind  = CARDANO_UPLC_STATE_RETURN;
-      next->ctx   = ctx;
-      next->value = value;
-
-      return PRV_STEP_CONTINUE;
-    }
-
-    case CARDANO_UPLC_TERM_LAMBDA:
-    {
-      cardano_uplc_value_t* value = NULL;
-
-      *host_error = charge_step(machine, CARDANO_UPLC_STEP_KIND_LAMBDA);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return PRV_STEP_SCRIPT_ERROR;
-      }
-
-      *host_error = cardano_uplc_value_new_lambda(machine->arena, term->as.unary, env, &value);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return PRV_STEP_SCRIPT_ERROR;
-      }
-
-      next->kind  = CARDANO_UPLC_STATE_RETURN;
-      next->ctx   = ctx;
-      next->value = value;
-
-      return PRV_STEP_CONTINUE;
-    }
-
-    case CARDANO_UPLC_TERM_APPLY:
-    {
-      cardano_uplc_frame_t* frame = NULL;
-
-      *host_error = charge_step(machine, CARDANO_UPLC_STEP_KIND_APPLY);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return PRV_STEP_SCRIPT_ERROR;
-      }
-
-      *host_error = cardano_uplc_frame_new_await_fun_term(machine->arena, env, term->as.apply.argument, ctx, &frame);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return PRV_STEP_SCRIPT_ERROR;
-      }
-
-      next->kind = CARDANO_UPLC_STATE_COMPUTE;
-      next->ctx  = frame;
-      next->env  = env;
-      next->term = term->as.apply.function;
-
-      return PRV_STEP_CONTINUE;
-    }
-
-    case CARDANO_UPLC_TERM_CONSTANT:
-    {
-      cardano_uplc_value_t* value = NULL;
-
-      *host_error = charge_step(machine, CARDANO_UPLC_STEP_KIND_CONSTANT);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return PRV_STEP_SCRIPT_ERROR;
-      }
-
-      *host_error = cardano_uplc_value_new_constant(machine->arena, term->as.constant, &value);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return PRV_STEP_SCRIPT_ERROR;
-      }
-
-      next->kind  = CARDANO_UPLC_STATE_RETURN;
-      next->ctx   = ctx;
-      next->value = value;
-
-      return PRV_STEP_CONTINUE;
-    }
-
-    case CARDANO_UPLC_TERM_FORCE:
-    {
-      cardano_uplc_frame_t* frame = NULL;
-
-      *host_error = charge_step(machine, CARDANO_UPLC_STEP_KIND_FORCE);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return PRV_STEP_SCRIPT_ERROR;
-      }
-
-      *host_error = cardano_uplc_frame_new_force(machine->arena, ctx, &frame);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return PRV_STEP_SCRIPT_ERROR;
-      }
-
-      next->kind = CARDANO_UPLC_STATE_COMPUTE;
-      next->ctx  = frame;
-      next->env  = env;
-      next->term = term->as.unary;
-
-      return PRV_STEP_CONTINUE;
-    }
-
-    case CARDANO_UPLC_TERM_ERROR:
-    {
-      return PRV_STEP_SCRIPT_ERROR;
-    }
-
-    case CARDANO_UPLC_TERM_BUILTIN:
-    {
-      cardano_uplc_value_t* value = NULL;
-
-      *host_error = charge_step(machine, CARDANO_UPLC_STEP_KIND_BUILTIN);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return PRV_STEP_SCRIPT_ERROR;
-      }
-
-      *host_error = cardano_uplc_value_new_builtin(machine->arena, term->as.builtin, (size_t)0, NULL, (size_t)0, &value);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return PRV_STEP_SCRIPT_ERROR;
-      }
-
-      next->kind  = CARDANO_UPLC_STATE_RETURN;
-      next->ctx   = ctx;
-      next->value = value;
-
-      return PRV_STEP_CONTINUE;
-    }
-
-    case CARDANO_UPLC_TERM_CONSTR:
-    {
-      *host_error = charge_step(machine, CARDANO_UPLC_STEP_KIND_CONSTR);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return PRV_STEP_SCRIPT_ERROR;
-      }
-
-      if (term->as.constr.field_count == (size_t)0)
-      {
-        cardano_uplc_value_t* value = NULL;
-
-        *host_error = cardano_uplc_value_new_constr(machine->arena, term->as.constr.tag, NULL, (size_t)0, &value);
-
-        if (*host_error != CARDANO_SUCCESS)
-        {
-          return PRV_STEP_SCRIPT_ERROR;
-        }
-
-        next->kind  = CARDANO_UPLC_STATE_RETURN;
-        next->ctx   = ctx;
-        next->value = value;
-
-        return PRV_STEP_CONTINUE;
-      }
-      else
-      {
-        cardano_uplc_frame_t* frame = NULL;
-
-        *host_error = cardano_uplc_frame_new_constr(
-          machine->arena,
-          env,
-          term->as.constr.tag,
-          &term->as.constr.fields[1],
-          term->as.constr.field_count - (size_t)1,
-          NULL,
-          (size_t)0,
-          ctx,
-          &frame);
-
-        if (*host_error != CARDANO_SUCCESS)
-        {
-          return PRV_STEP_SCRIPT_ERROR;
-        }
-
-        next->kind = CARDANO_UPLC_STATE_COMPUTE;
-        next->ctx  = frame;
-        next->env  = env;
-        next->term = term->as.constr.fields[0];
-
-        return PRV_STEP_CONTINUE;
-      }
-
-      break;
-    }
-
-    case CARDANO_UPLC_TERM_CASE:
-    {
-      cardano_uplc_frame_t* frame = NULL;
-
-      *host_error = charge_step(machine, CARDANO_UPLC_STEP_KIND_CASE);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return PRV_STEP_SCRIPT_ERROR;
-      }
-
-      *host_error = cardano_uplc_frame_new_cases(
-        machine->arena,
-        env,
-        term->as.cases.branches,
-        term->as.cases.branch_count,
-        ctx,
-        &frame);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return PRV_STEP_SCRIPT_ERROR;
-      }
-
-      next->kind = CARDANO_UPLC_STATE_COMPUTE;
-      next->ctx  = frame;
-      next->env  = env;
-      next->term = term->as.cases.scrutinee;
-
-      return PRV_STEP_CONTINUE;
-    }
-
-    default:
-    {
-      return PRV_STEP_SCRIPT_ERROR;
-    }
+    capacity = (size_t)PRV_INITIAL_STACK_CAPACITY;
   }
+
+  if (extra > ((SIZE_MAX / sizeof(cardano_uplc_frame_t)) - used))
+  {
+    return NULL;
+  }
+
+  if (capacity < (used + extra))
+  {
+    capacity = used + extra;
+  }
+
+  cardano_uplc_frame_t* stack = (cardano_uplc_frame_t*)cardano_uplc_arena_alloc(machine->arena, capacity * sizeof(cardano_uplc_frame_t), 0U);
+
+  if (stack == NULL)
+  {
+    return NULL;
+  }
+
+  if (used > (size_t)0)
+  {
+    (void)memcpy(stack, machine->stack_base, used * sizeof(cardano_uplc_frame_t));
+  }
+
+  machine->stack_base = stack;
+  machine->stack_end  = &stack[capacity];
+
+  return &stack[used];
 }
 
 /**
- * \brief Appends one argument value to a builtin's argument array.
+ * \brief Makes sure the continuation stack has room for more frames.
  *
- * Copies the existing argument pointers into a fresh arena array one slot longer
- * and writes \p arg at the end, leaving the source builtin value untouched.
+ * \param[in,out] machine The machine.
+ * \param[in] top One past the last frame in use.
+ * \param[in] extra The number of free frames needed.
  *
- * \param[in] arena The arena to allocate the new array from.
- * \param[in] builtin The builtin value whose arguments are extended.
- * \param[in] arg The argument value to append.
- * \param[out] out On success, the extended array; the new count is the builtin's
- *             count plus one.
- *
- * \return \ref CARDANO_SUCCESS on success, or
- *         \ref CARDANO_ERROR_MEMORY_ALLOCATION_FAILED if the arena cannot serve
- *         the array.
+ * \return The possibly moved \p top, or NULL when the arena cannot serve it.
  */
-static cardano_error_t
-extend_builtin_args(
+static inline cardano_uplc_frame_t*
+reserve_frames(machine_t* machine, cardano_uplc_frame_t* top, const size_t extra)
+{
+  if (extra <= (size_t)(machine->stack_end - top))
+  {
+    return top;
+  }
+
+  return grow_stack(machine, top, extra);
+}
+
+/**
+ * \brief Builds the value of a builtin that still needs arguments or forces.
+ *
+ * The arguments are stored right after the value.
+ *
+ * \param[in] arena The arena to allocate from.
+ * \param[in] builtin The builtin value to extend.
+ * \param[in] forces The number of forces of the new value.
+ * \param[in] arg The argument to append, or NULL to append none.
+ *
+ * \return The value, or NULL when the arena cannot serve it.
+ */
+static inline const cardano_uplc_value_t*
+extend_builtin(
   cardano_uplc_arena_t*       arena,
   const cardano_uplc_value_t* builtin,
-  const cardano_uplc_value_t* arg,
-  // cppcheck-suppress misra-c2012-18.5; Reason: pointer nesting required by the API shape
-  const cardano_uplc_value_t* const** out)
+  const size_t                forces,
+  const cardano_uplc_value_t* arg)
 {
-  const cardano_uplc_value_t** args  = NULL;
-  size_t                       count = builtin->as.builtin.arg_count;
-  size_t                       i     = (size_t)0;
-
-  args = (const cardano_uplc_value_t**)cardano_uplc_arena_alloc(
-    arena,
-    sizeof(const cardano_uplc_value_t*) * (count + (size_t)1),
-    0U);
-
-  if (args == NULL)
+  typedef struct
   {
-    return CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
+      cardano_uplc_value_t        value;
+      const cardano_uplc_value_t* args[PRV_MAX_BUILTIN_ARITY];
+  } partial_t;
+
+  const size_t old_count = builtin->as.builtin.arg_count;
+  const size_t count     = old_count + ((arg != NULL) ? (size_t)1 : (size_t)0);
+  partial_t*   partial   = (partial_t*)cardano_uplc_int_arena_node(arena, offsetof(partial_t, args) + (count * sizeof(partial->args[0])));
+
+  if (partial == NULL)
+  {
+    return NULL;
   }
 
-  for (i = (size_t)0; i < count; ++i)
+  for (size_t i = (size_t)0; i < old_count; ++i)
   {
-    args[i] = builtin->as.builtin.args[i];
+    partial->args[i] = builtin->as.builtin.args[i];
   }
 
-  args[count] = arg;
+  if (arg != NULL)
+  {
+    partial->args[old_count] = arg;
+  }
 
-  *out = args;
+  partial->value.kind                 = CARDANO_UPLC_VALUE_BUILTIN;
+  partial->value.ex_mem               = CARDANO_UPLC_VALUE_EX_MEM_UNCOMPUTED;
+  partial->value.as.builtin.func      = builtin->as.builtin.func;
+  partial->value.as.builtin.forces    = forces;
+  partial->value.as.builtin.args      = partial->args;
+  partial->value.as.builtin.arg_count = count;
 
-  return CARDANO_SUCCESS;
+  return &partial->value;
 }
 
 /**
- * \brief Applies a forced or applied builtin, saturating it if it is ready.
+ * \brief Tells whether a builtin value still takes a force.
  *
- * Builds the next builtin value from \p func, \p forces and \p args and, when it
- * has all its forces and arguments, runs it through the builtin runtime. A ready
- * builtin spends its cost before its body runs (cost-before-execute, handled by
- * \ref cardano_uplc_int_builtin_run using \c machine->cost_model.builtins and
- * \c machine->semantics); the body produces the resulting value, fails the script
- * on a Plutus error (type mismatch, etc.), or reports that this VM build does not
- * implement that builtin. An unsaturated builtin is returned as a value.
+ * \param[in] builtin The builtin value.
  *
- * \param[in,out] machine The machine context.
- * \param[in] func The builtin function tag.
- * \param[in] forces The forces accumulated so far.
- * \param[in] args The argument values accumulated so far.
- * \param[in] arg_count The number of arguments accumulated so far.
- * \param[in] arity The builtin's arity, supplied by the caller.
- * \param[in] force_count The builtin's force count, supplied by the caller.
- * \param[out] out On \ref PRV_STEP_CONTINUE, the resulting value (the partially
- *             applied builtin when unsaturated, or the builtin result when ready).
+ * \return \c true when it does.
+ */
+static inline bool
+accepts_force(const cardano_uplc_value_t* builtin)
+{
+  const cardano_uplc_builtin_t func = builtin->as.builtin.func;
+
+  return ((size_t)func < (size_t)CARDANO_UPLC_BUILTIN_COUNT) && (builtin->as.builtin.forces < (size_t)CARDANO_UPLC_INT_BUILTIN_FORCE_COUNT[func]);
+}
+
+/**
+ * \brief Applies a builtin value to one more argument.
+ *
+ * Runs the builtin when the argument saturates it, and builds a partial
+ * application otherwise.
+ *
+ * \param[in,out] machine The machine.
+ * \param[in] builtin The builtin value.
+ * \param[in] arg The argument.
+ * \param[out] out On \ref PRV_STEP_CONTINUE, the result.
  * \param[out] host_error On a host failure, the error code.
  *
- * \return \ref PRV_STEP_CONTINUE when the builtin is unsaturated or ran to a
- *         result, \ref PRV_STEP_SCRIPT_ERROR when a ready builtin fails the script,
- *         exceeds the budget (which the caller detects and reports) or on a host failure, or \ref PRV_STEP_UNSUPPORTED_BUILTIN when a ready
- *         builtin is not implemented.
+ * \return The outcome.
  */
 static step_outcome_t
-try_call_builtin(
-  machine_t*                         machine,
-  cardano_uplc_builtin_t             func,
-  size_t                             forces,
-  const cardano_uplc_value_t* const* args,
-  size_t                             arg_count,
-  size_t                             arity,
-  size_t                             force_count,
-  const cardano_uplc_value_t**       out,
-  cardano_error_t*                   host_error)
+apply_builtin(
+  machine_t*                   machine,
+  const cardano_uplc_value_t*  builtin,
+  const cardano_uplc_value_t*  arg,
+  const cardano_uplc_value_t** out,
+  cardano_error_t*             host_error)
 {
-  cardano_uplc_value_t* value = NULL;
+  const cardano_uplc_builtin_t func = builtin->as.builtin.func;
 
-  *host_error = CARDANO_SUCCESS;
-
-  if ((arg_count == arity) && (forces == force_count))
-  {
-    const cardano_uplc_value_t*        result  = NULL;
-    cardano_uplc_int_builtin_outcome_t outcome = cardano_uplc_int_builtin_run(
-      machine->arena,
-      &machine->acc,
-      machine->initial,
-      &machine->cost_model.builtins,
-      machine->semantics,
-      func,
-      args,
-      arg_count,
-      &result,
-      host_error);
-
-    switch (outcome)
-    {
-      case CARDANO_UPLC_BUILTIN_OUTCOME_OK:
-      {
-        *out = result;
-        return PRV_STEP_CONTINUE;
-      }
-
-      case CARDANO_UPLC_BUILTIN_OUTCOME_UNSUPPORTED:
-      {
-        return PRV_STEP_UNSUPPORTED_BUILTIN;
-      }
-
-      case CARDANO_UPLC_BUILTIN_OUTCOME_OUT_OF_BUDGET:
-      case CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR:
-      default:
-      {
-        return PRV_STEP_SCRIPT_ERROR;
-      }
-    }
-  }
-
-  *host_error = cardano_uplc_value_new_builtin(machine->arena, func, forces, args, arg_count, &value);
-
-  if (*host_error != CARDANO_SUCCESS)
+  if ((size_t)func >= (size_t)CARDANO_UPLC_BUILTIN_COUNT)
   {
     return PRV_STEP_SCRIPT_ERROR;
   }
 
-  *out = value;
+  const size_t                 arg_count   = builtin->as.builtin.arg_count;
+  const size_t                 arity       = (size_t)CARDANO_UPLC_INT_BUILTIN_ARITY[func];
+  const size_t                 force_count = (size_t)CARDANO_UPLC_INT_BUILTIN_FORCE_COUNT[func];
 
-  return PRV_STEP_CONTINUE;
-}
-
-/**
- * \brief Applies a function value to an argument value.
- *
- * A lambda extends its captured environment and computes its body; a builtin that
- * still expects a term argument accumulates the argument and saturates if ready;
- * any other value is a non-functional application and fails as a script error.
- *
- * \param[in,out] machine The machine context.
- * \param[in] ctx The continuation the application returns into.
- * \param[in] function The function value applied.
- * \param[in] arg The argument value applied.
- * \param[out] next On \ref PRV_STEP_CONTINUE, the next state.
- * \param[out] host_error On a host failure, the error code.
- *
- * \return The transition outcome.
- */
-static step_outcome_t
-apply_evaluate(
-  machine_t*                  machine,
-  const cardano_uplc_frame_t* ctx,
-  const cardano_uplc_value_t* function,
-  const cardano_uplc_value_t* arg,
-  state_t*                    next,
-  cardano_error_t*            host_error)
-{
-  *host_error = CARDANO_SUCCESS;
-
-  switch (function->kind)
+  if ((builtin->as.builtin.forces < force_count) || (arg_count >= arity))
   {
-    case CARDANO_UPLC_VALUE_LAMBDA:
+    return PRV_STEP_SCRIPT_ERROR;
+  }
+
+  if ((arg_count + (size_t)1) < arity)
+  {
+    *out = extend_builtin(machine->arena, builtin, builtin->as.builtin.forces, arg);
+
+    if (*out == NULL)
     {
-      const cardano_uplc_env_t* env = NULL;
-
-      *host_error = cardano_uplc_env_extend(machine->arena, function->as.lambda.env, arg, &env);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return PRV_STEP_SCRIPT_ERROR;
-      }
-
-      next->kind = CARDANO_UPLC_STATE_COMPUTE;
-      next->ctx  = ctx;
-      next->env  = env;
-      next->term = function->as.lambda.body;
-
-      return PRV_STEP_CONTINUE;
-    }
-
-    case CARDANO_UPLC_VALUE_BUILTIN:
-    {
-      const cardano_uplc_value_t* const* args        = NULL;
-      const cardano_uplc_value_t*        value       = NULL;
-      size_t                             arity       = (size_t)0;
-      size_t                             force_count = (size_t)0;
-
-      if ((cardano_uplc_builtin_arity(function->as.builtin.func, &arity) != CARDANO_SUCCESS) || (cardano_uplc_builtin_force_count(function->as.builtin.func, &force_count) != CARDANO_SUCCESS))
-      {
-        return PRV_STEP_SCRIPT_ERROR;
-      }
-
-      if ((force_count <= function->as.builtin.forces) && (arity > function->as.builtin.arg_count))
-      {
-        *host_error = extend_builtin_args(machine->arena, function, arg, &args);
-
-        if (*host_error != CARDANO_SUCCESS)
-        {
-          return PRV_STEP_SCRIPT_ERROR;
-        }
-
-        step_outcome_t outcome = try_call_builtin(
-          machine,
-          function->as.builtin.func,
-          function->as.builtin.forces,
-          args,
-          function->as.builtin.arg_count + (size_t)1,
-          arity,
-          force_count,
-          &value,
-          host_error);
-
-        if (outcome != PRV_STEP_CONTINUE)
-        {
-          return outcome;
-        }
-
-        next->kind  = CARDANO_UPLC_STATE_RETURN;
-        next->ctx   = ctx;
-        next->value = value;
-
-        return PRV_STEP_CONTINUE;
-      }
+      *host_error = CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
 
       return PRV_STEP_SCRIPT_ERROR;
     }
 
-    case CARDANO_UPLC_VALUE_CONSTANT:
-    case CARDANO_UPLC_VALUE_DELAY:
-    case CARDANO_UPLC_VALUE_CONSTR:
+    return PRV_STEP_CONTINUE;
+  }
+
+  const cardano_uplc_value_t* args[PRV_MAX_BUILTIN_ARITY];
+
+  for (size_t i = (size_t)0; i < arg_count; ++i)
+  {
+    args[i] = builtin->as.builtin.args[i];
+  }
+
+  args[arg_count] = arg;
+
+  switch (cardano_uplc_int_builtin_run(machine->arena, &machine->acc, machine->initial, machine->builtin_costs, machine->semantics, func, args, arity, out, host_error))
+  {
+    case CARDANO_UPLC_BUILTIN_OUTCOME_OK:
+    {
+      return PRV_STEP_CONTINUE;
+    }
+
+    case CARDANO_UPLC_BUILTIN_OUTCOME_UNSUPPORTED:
+    {
+      return PRV_STEP_UNSUPPORTED_BUILTIN;
+    }
+
+    case CARDANO_UPLC_BUILTIN_OUTCOME_OUT_OF_BUDGET:
+    {
+      return PRV_STEP_OUT_OF_BUDGET;
+    }
+
+    case CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR:
     default:
     {
       return PRV_STEP_SCRIPT_ERROR;
@@ -710,140 +377,31 @@ apply_evaluate(
 }
 
 /**
- * \brief Forces a delayed value or a builtin awaiting a force.
+ * \brief Counts one machine step.
  *
- * A delay computes its body in its captured environment; a builtin that still
- * expects a force consumes one and saturates if ready; any other value is a
- * non-polymorphic instantiation and fails as a script error.
+ * \param[in,out] machine The machine.
+ * \param[in] kind The step kind.
+ * \param[in,out] unflushed The number of steps left before the pending steps are
+ *                charged.
  *
- * \param[in,out] machine The machine context.
- * \param[in] ctx The continuation the force returns into.
- * \param[in] value The value being forced.
- * \param[out] next On \ref PRV_STEP_CONTINUE, the next state.
- * \param[out] host_error On a host failure, the error code.
- *
- * \return The transition outcome.
+ * \return \c false when charging the pending steps passes the budget limit.
  */
-static step_outcome_t
-force_evaluate(
-  machine_t*                  machine,
-  const cardano_uplc_frame_t* ctx,
-  const cardano_uplc_value_t* value,
-  state_t*                    next,
-  cardano_error_t*            host_error)
+static inline bool
+count_step(machine_t* machine, const cardano_uplc_step_kind_t kind, uint64_t* unflushed)
 {
-  *host_error = CARDANO_SUCCESS;
+  machine->acc.counts[(size_t)kind] += 1U;
+  *unflushed                        -= 1U;
 
-  switch (value->kind)
+  if (*unflushed != 0U)
   {
-    case CARDANO_UPLC_VALUE_DELAY:
-    {
-      next->kind = CARDANO_UPLC_STATE_COMPUTE;
-      next->ctx  = ctx;
-      next->env  = value->as.delay.env;
-      next->term = value->as.delay.body;
-
-      return PRV_STEP_CONTINUE;
-    }
-
-    case CARDANO_UPLC_VALUE_BUILTIN:
-    {
-      const cardano_uplc_value_t* resolved    = NULL;
-      size_t                      arity       = (size_t)0;
-      size_t                      force_count = (size_t)0;
-      step_outcome_t              outcome;
-
-      if ((cardano_uplc_builtin_arity(value->as.builtin.func, &arity) != CARDANO_SUCCESS) || (cardano_uplc_builtin_force_count(value->as.builtin.func, &force_count) != CARDANO_SUCCESS))
-      {
-        return PRV_STEP_SCRIPT_ERROR;
-      }
-
-      if (force_count > value->as.builtin.forces)
-      {
-        outcome = try_call_builtin(
-          machine,
-          value->as.builtin.func,
-          value->as.builtin.forces + (size_t)1,
-          value->as.builtin.args,
-          value->as.builtin.arg_count,
-          arity,
-          force_count,
-          &resolved,
-          host_error);
-
-        if (outcome != PRV_STEP_CONTINUE)
-        {
-          return outcome;
-        }
-
-        next->kind  = CARDANO_UPLC_STATE_RETURN;
-        next->ctx   = ctx;
-        next->value = resolved;
-
-        return PRV_STEP_CONTINUE;
-      }
-
-      return PRV_STEP_SCRIPT_ERROR;
-    }
-
-    case CARDANO_UPLC_VALUE_CONSTANT:
-    case CARDANO_UPLC_VALUE_LAMBDA:
-    case CARDANO_UPLC_VALUE_CONSTR:
-    default:
-    {
-      return PRV_STEP_SCRIPT_ERROR;
-    }
-  }
-}
-
-/**
- * \brief Pushes constructor fields onto the continuation as await-fun-value
- *        frames so a case branch is applied to them in order.
- *
- * Wraps each field, last first, in a \ref CARDANO_UPLC_FRAME_AWAIT_FUN_VALUE frame
- * so that when the branch value returns it is applied to field 0 first.
- *
- * \param[in,out] machine The machine context.
- * \param[in] fields The resolved constructor field values.
- * \param[in] field_count The number of fields.
- * \param[in] ctx The continuation to push the frames onto.
- * \param[out] out On success, the continuation with the field frames pushed.
- *
- * \return \ref CARDANO_SUCCESS on success, or
- *         \ref CARDANO_ERROR_MEMORY_ALLOCATION_FAILED if the arena cannot serve a
- *         frame.
- */
-static cardano_error_t
-transfer_arg_stack(
-  machine_t*                         machine,
-  const cardano_uplc_value_t* const* fields,
-  size_t                             field_count,
-  const cardano_uplc_frame_t*        ctx,
-  const cardano_uplc_frame_t**       out)
-{
-  const cardano_uplc_frame_t* current = ctx;
-  size_t                      i       = field_count;
-
-  while (i > (size_t)0)
-  {
-    cardano_uplc_frame_t* frame = NULL;
-    cardano_error_t       error;
-
-    --i;
-
-    error = cardano_uplc_frame_new_await_fun_value(machine->arena, fields[i], current, &frame);
-
-    if (error != CARDANO_SUCCESS)
-    {
-      return error;
-    }
-
-    current = frame;
+    return true;
   }
 
-  *out = current;
+  *unflushed = machine->acc.slippage;
 
-  return CARDANO_SUCCESS;
+  (void)cardano_uplc_step_accumulator_flush(&machine->acc);
+
+  return !cardano_uplc_step_accumulator_is_exhausted(&machine->acc, machine->initial);
 }
 
 /**
@@ -926,9 +484,11 @@ constant_value(
  * and \c caseBuiltinData).
  *
  * \param[in,out] machine The machine context.
- * \param[in] frame The cases frame holding the branches and environment.
+ * \param[in] cases The case term holding the branches.
  * \param[in] constant The constant scrutinee.
- * \param[out] next On \ref PRV_STEP_CONTINUE, the next state.
+ * \param[out] fields On \ref PRV_STEP_CONTINUE, the values the branch is applied to.
+ * \param[out] field_count On \ref PRV_STEP_CONTINUE, the number of \p fields.
+ * \param[out] branch On \ref PRV_STEP_CONTINUE, the index of the branch.
  * \param[out] host_error On a host failure, the error code.
  *
  * \return The transition outcome.
@@ -936,15 +496,17 @@ constant_value(
 static step_outcome_t
 case_on_constant(
   machine_t*                     machine,
-  const cardano_uplc_frame_t*    frame,
+  const cardano_uplc_term_t*     cases,
   const cardano_uplc_constant_t* constant,
-  state_t*                       next,
+  const cardano_uplc_value_t*    fields[2],
+  size_t*                        field_count,
+  size_t*                        branch,
   cardano_error_t*               host_error)
 {
-  const cardano_uplc_frame_t* branch_ctx = frame->as.cases.ctx;
-  size_t                      tag        = (size_t)0;
+  size_t tag = (size_t)0;
 
-  *host_error = CARDANO_SUCCESS;
+  *host_error  = CARDANO_SUCCESS;
+  *field_count = (size_t)0;
 
   if (machine->protocol_major < CASE_ON_BUILTINS_PROTOCOL_VERSION)
   {
@@ -955,14 +517,14 @@ case_on_constant(
   {
     case CARDANO_UPLC_TYPE_BOOL:
     {
-      if ((frame->as.cases.branch_count < (size_t)1) || (frame->as.cases.branch_count > (size_t)2))
+      if ((cases->as.cases.branch_count < (size_t)1) || (cases->as.cases.branch_count > (size_t)2))
       {
         return PRV_STEP_SCRIPT_ERROR;
       }
 
       tag = constant->as.boolean ? (size_t)1 : (size_t)0;
 
-      if (tag >= frame->as.cases.branch_count)
+      if (tag >= cases->as.cases.branch_count)
       {
         return PRV_STEP_SCRIPT_ERROR;
       }
@@ -972,7 +534,7 @@ case_on_constant(
 
     case CARDANO_UPLC_TYPE_UNIT:
     {
-      if (frame->as.cases.branch_count != (size_t)1)
+      if (cases->as.cases.branch_count != (size_t)1)
       {
         return PRV_STEP_SCRIPT_ERROR;
       }
@@ -1001,7 +563,7 @@ case_on_constant(
       {
       }
 
-      if (tag >= frame->as.cases.branch_count)
+      if (tag >= cases->as.cases.branch_count)
       {
         return PRV_STEP_SCRIPT_ERROR;
       }
@@ -1011,14 +573,13 @@ case_on_constant(
 
     case CARDANO_UPLC_TYPE_LIST:
     {
-      if ((frame->as.cases.branch_count < (size_t)1) || (frame->as.cases.branch_count > (size_t)2))
+      if ((cases->as.cases.branch_count < (size_t)1) || (cases->as.cases.branch_count > (size_t)2))
       {
         return PRV_STEP_SCRIPT_ERROR;
       }
 
       if (constant->as.list.count > (size_t)0)
       {
-        const cardano_uplc_value_t* fields[2];
         cardano_uplc_constant_t*    tail_constant = NULL;
 
         *host_error = constant_value(machine, constant->as.list.items[0], &fields[0]);
@@ -1047,18 +608,13 @@ case_on_constant(
           return PRV_STEP_SCRIPT_ERROR;
         }
 
-        *host_error = transfer_arg_stack(machine, fields, (size_t)2, frame->as.cases.ctx, &branch_ctx);
-
-        if (*host_error != CARDANO_SUCCESS)
-        {
-          return PRV_STEP_SCRIPT_ERROR;
-        }
+        *field_count = (size_t)2;
 
         tag = (size_t)0;
       }
       else
       {
-        if (frame->as.cases.branch_count != (size_t)2)
+        if (cases->as.cases.branch_count != (size_t)2)
         {
           return PRV_STEP_SCRIPT_ERROR;
         }
@@ -1071,9 +627,7 @@ case_on_constant(
 
     case CARDANO_UPLC_TYPE_PAIR:
     {
-      const cardano_uplc_value_t* fields[2];
-
-      if (frame->as.cases.branch_count != (size_t)1)
+      if (cases->as.cases.branch_count != (size_t)1)
       {
         return PRV_STEP_SCRIPT_ERROR;
       }
@@ -1092,12 +646,7 @@ case_on_constant(
         return PRV_STEP_SCRIPT_ERROR;
       }
 
-      *host_error = transfer_arg_stack(machine, fields, (size_t)2, frame->as.cases.ctx, &branch_ctx);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return PRV_STEP_SCRIPT_ERROR;
-      }
+      *field_count = (size_t)2;
 
       tag = (size_t)0;
 
@@ -1107,7 +656,6 @@ case_on_constant(
     case CARDANO_UPLC_TYPE_DATA:
     {
       const cardano_uplc_data_t*  data = constant->as.data;
-      const cardano_uplc_value_t* fields[1];
       cardano_uplc_constant_t*    fields_constant = NULL;
 
       if (!machine->case_on_data || (data->kind != CARDANO_UPLC_DATA_KIND_CONSTR))
@@ -1115,7 +663,7 @@ case_on_constant(
         return PRV_STEP_SCRIPT_ERROR;
       }
 
-      if (data->as.constr.tag >= (uint64_t)frame->as.cases.branch_count)
+      if (data->as.constr.tag >= (uint64_t)cases->as.cases.branch_count)
       {
         return PRV_STEP_SCRIPT_ERROR;
       }
@@ -1138,12 +686,7 @@ case_on_constant(
         return PRV_STEP_SCRIPT_ERROR;
       }
 
-      *host_error = transfer_arg_stack(machine, fields, (size_t)1, frame->as.cases.ctx, &branch_ctx);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return PRV_STEP_SCRIPT_ERROR;
-      }
+      *field_count = (size_t)1;
 
       tag = (size_t)data->as.constr.tag;
 
@@ -1163,202 +706,466 @@ case_on_constant(
     }
   }
 
-  next->kind = CARDANO_UPLC_STATE_COMPUTE;
-  next->ctx  = branch_ctx;
-  next->env  = frame->as.cases.env;
-  next->term = frame->as.cases.branches[tag];
+  *branch = tag;
 
   return PRV_STEP_CONTINUE;
 }
 
 /**
- * \brief Returns a computed value into the current continuation.
+ * \brief Runs the CEK machine from a closed term to a value.
  *
- * Implements the Return half of the CEK transition for every frame. The empty
- * frame ends the machine; the apply, force, constr and cases frames advance it.
+ * Alternates between computing \c term in \c env and returning \c value to the top
+ * frame of the continuation stack. The state is kept in local variables and the
+ * loop is not host-recursive, so a deeply nested term cannot overflow the C stack.
  *
- * \param[in,out] machine The machine context.
- * \param[in] ctx The frame the value returns into.
- * \param[in] value The value being returned.
- * \param[out] next On \ref PRV_STEP_CONTINUE, the next state; on
- *             \ref PRV_STEP_DONE, the final value in \c value.
+ * \param[in,out] machine The machine.
+ * \param[in] program_term The term to evaluate.
+ * \param[out] out On \ref PRV_STEP_DONE, the result.
  * \param[out] host_error On a host failure, the error code.
  *
- * \return The transition outcome.
+ * \return The outcome; never \ref PRV_STEP_CONTINUE.
  */
 static step_outcome_t
-run_return_state(
-  machine_t*                  machine,
-  const cardano_uplc_frame_t* ctx,
-  const cardano_uplc_value_t* value,
-  state_t*                    next,
-  cardano_error_t*            host_error)
+run_machine(
+  machine_t*                   machine,
+  const cardano_uplc_term_t*   program_term,
+  const cardano_uplc_value_t** out,
+  cardano_error_t*             host_error)
 {
-  *host_error = CARDANO_SUCCESS;
+  cardano_uplc_arena_t*       arena     = machine->arena;
+  const cardano_uplc_term_t*  term      = program_term;
+  const cardano_uplc_env_t*   env       = NULL;
+  const cardano_uplc_value_t* value     = NULL;
+  cardano_uplc_frame_t*       top       = NULL;
+  uint64_t                    unflushed = machine->acc.slippage;
 
-  switch (ctx->kind)
+  top = grow_stack(machine, NULL, (size_t)1);
+
+  if (top == NULL)
   {
-    case CARDANO_UPLC_FRAME_NO_FRAME:
+    *host_error = CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
+
+    return PRV_STEP_SCRIPT_ERROR;
+  }
+
+  top->kind = CARDANO_UPLC_FRAME_NO_FRAME;
+  ++top;
+
+  while (true)
+  {
+    /* Compute: descend until a term yields a value. */
+    value = NULL;
+
+    while (value == NULL)
     {
-      next->kind  = CARDANO_UPLC_STATE_DONE;
-      next->value = value;
-
-      return PRV_STEP_DONE;
-    }
-
-    case CARDANO_UPLC_FRAME_AWAIT_FUN_TERM:
-    {
-      cardano_uplc_frame_t* frame = NULL;
-
-      *host_error = cardano_uplc_frame_new_await_arg(machine->arena, value, ctx->as.await_fun_term.ctx, &frame);
-
-      if (*host_error != CARDANO_SUCCESS)
+      switch (term->kind)
       {
-        return PRV_STEP_SCRIPT_ERROR;
-      }
+        case CARDANO_UPLC_TERM_VAR:
+        {
+          if (!count_step(machine, CARDANO_UPLC_STEP_KIND_VAR, &unflushed))
+          {
+            return PRV_STEP_OUT_OF_BUDGET;
+          }
 
-      next->kind = CARDANO_UPLC_STATE_COMPUTE;
-      next->ctx  = frame;
-      next->env  = ctx->as.await_fun_term.env;
-      next->term = ctx->as.await_fun_term.term;
+          value = cardano_uplc_int_env_get(env, term->as.var_index);
 
-      return PRV_STEP_CONTINUE;
-    }
+          if (value == NULL)
+          {
+            return PRV_STEP_SCRIPT_ERROR;
+          }
 
-    case CARDANO_UPLC_FRAME_AWAIT_ARG:
-    {
-      return apply_evaluate(machine, ctx->as.await_arg.ctx, ctx->as.await_arg.value, value, next, host_error);
-    }
+          break;
+        }
 
-    case CARDANO_UPLC_FRAME_AWAIT_FUN_VALUE:
-    {
-      return apply_evaluate(machine, ctx->as.await_fun_value.ctx, value, ctx->as.await_fun_value.value, next, host_error);
-    }
+        case CARDANO_UPLC_TERM_APPLY:
+        {
+          if (!count_step(machine, CARDANO_UPLC_STEP_KIND_APPLY, &unflushed))
+          {
+            return PRV_STEP_OUT_OF_BUDGET;
+          }
 
-    case CARDANO_UPLC_FRAME_FORCE:
-    {
-      return force_evaluate(machine, ctx->as.force.ctx, value, next, host_error);
-    }
+          top = reserve_frames(machine, top, (size_t)1);
 
-    case CARDANO_UPLC_FRAME_CONSTR:
-    {
-      const cardano_uplc_value_t** resolved = NULL;
-      size_t                       count    = ctx->as.constr.resolved_count;
-      size_t                       i        = (size_t)0;
+          if (top == NULL)
+          {
+            *host_error = CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
 
-      resolved = (const cardano_uplc_value_t**)cardano_uplc_arena_alloc(
-        machine->arena,
-        sizeof(const cardano_uplc_value_t*) * (count + (size_t)1),
-        0U);
+            return PRV_STEP_SCRIPT_ERROR;
+          }
 
-      if (resolved == NULL)
-      {
-        *host_error = CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
-        return PRV_STEP_SCRIPT_ERROR;
-      }
+          top->kind    = CARDANO_UPLC_FRAME_AWAIT_FUN_TERM;
+          top->env     = env;
+          top->as.term = term->as.apply.argument;
+          ++top;
 
-      for (i = (size_t)0; i < count; ++i)
-      {
-        resolved[i] = ctx->as.constr.resolved[i];
-      }
+          term = term->as.apply.function;
 
-      resolved[count] = value;
+          break;
+        }
 
-      if (ctx->as.constr.field_count == (size_t)0)
-      {
-        cardano_uplc_value_t* result = NULL;
+        case CARDANO_UPLC_TERM_LAMBDA:
+        case CARDANO_UPLC_TERM_DELAY:
+        {
+          const bool                     is_lambda = term->kind == CARDANO_UPLC_TERM_LAMBDA;
+          const cardano_uplc_step_kind_t step      = is_lambda ? CARDANO_UPLC_STEP_KIND_LAMBDA : CARDANO_UPLC_STEP_KIND_DELAY;
 
-        *host_error = cardano_uplc_value_new_constr(
-          machine->arena,
-          ctx->as.constr.tag,
-          resolved,
-          count + (size_t)1,
-          &result);
+          if (!count_step(machine, step, &unflushed))
+          {
+            return PRV_STEP_OUT_OF_BUDGET;
+          }
 
-        if (*host_error != CARDANO_SUCCESS)
+          cardano_uplc_value_t* closure = (cardano_uplc_value_t*)cardano_uplc_int_arena_node(arena, offsetof(cardano_uplc_value_t, as) + sizeof(closure->as.lambda));
+
+          if (closure == NULL)
+          {
+            *host_error = CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
+
+            return PRV_STEP_SCRIPT_ERROR;
+          }
+
+          closure->ex_mem = CARDANO_UPLC_VALUE_EX_MEM_UNCOMPUTED;
+
+          if (is_lambda)
+          {
+            closure->kind           = CARDANO_UPLC_VALUE_LAMBDA;
+            closure->as.lambda.body = term->as.unary;
+            closure->as.lambda.env  = env;
+          }
+          else
+          {
+            closure->kind          = CARDANO_UPLC_VALUE_DELAY;
+            closure->as.delay.body = term->as.unary;
+            closure->as.delay.env  = env;
+          }
+
+          value = closure;
+
+          break;
+        }
+
+        case CARDANO_UPLC_TERM_FORCE:
+        {
+          if (!count_step(machine, CARDANO_UPLC_STEP_KIND_FORCE, &unflushed))
+          {
+            return PRV_STEP_OUT_OF_BUDGET;
+          }
+
+          top = reserve_frames(machine, top, (size_t)1);
+
+          if (top == NULL)
+          {
+            *host_error = CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
+
+            return PRV_STEP_SCRIPT_ERROR;
+          }
+
+          top->kind = CARDANO_UPLC_FRAME_FORCE;
+          ++top;
+
+          term = term->as.unary;
+
+          break;
+        }
+
+        case CARDANO_UPLC_TERM_CONSTANT:
+        {
+          if (!count_step(machine, CARDANO_UPLC_STEP_KIND_CONSTANT, &unflushed))
+          {
+            return PRV_STEP_OUT_OF_BUDGET;
+          }
+
+          value = term->as.literal.value;
+
+          break;
+        }
+
+        case CARDANO_UPLC_TERM_BUILTIN:
+        {
+          if (!count_step(machine, CARDANO_UPLC_STEP_KIND_BUILTIN, &unflushed))
+          {
+            return PRV_STEP_OUT_OF_BUDGET;
+          }
+
+          value = term->as.literal.value;
+
+          break;
+        }
+
+        case CARDANO_UPLC_TERM_CONSTR:
+        {
+          const size_t field_count = term->as.constr.field_count;
+
+          if (!count_step(machine, CARDANO_UPLC_STEP_KIND_CONSTR, &unflushed))
+          {
+            return PRV_STEP_OUT_OF_BUDGET;
+          }
+
+          if (field_count == (size_t)0)
+          {
+            cardano_uplc_value_t* constr = NULL;
+
+            *host_error = cardano_uplc_value_new_constr(arena, term->as.constr.tag, NULL, (size_t)0, &constr);
+
+            if (*host_error != CARDANO_SUCCESS)
+            {
+              return PRV_STEP_SCRIPT_ERROR;
+            }
+
+            value = constr;
+          }
+          else
+          {
+            const cardano_uplc_value_t** resolved = (const cardano_uplc_value_t**)cardano_uplc_int_arena_node(arena, field_count * sizeof(*resolved));
+
+            top = (resolved == NULL) ? NULL : reserve_frames(machine, top, (size_t)1);
+
+            if (top == NULL)
+            {
+              *host_error = CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
+
+              return PRV_STEP_SCRIPT_ERROR;
+            }
+
+            top->kind     = CARDANO_UPLC_FRAME_CONSTR;
+            top->index    = (size_t)0;
+            top->env      = env;
+            top->as.term  = term;
+            top->resolved = resolved;
+            ++top;
+
+            term = term->as.constr.fields[0];
+          }
+
+          break;
+        }
+
+        case CARDANO_UPLC_TERM_CASE:
+        {
+          if (!count_step(machine, CARDANO_UPLC_STEP_KIND_CASE, &unflushed))
+          {
+            return PRV_STEP_OUT_OF_BUDGET;
+          }
+
+          top = reserve_frames(machine, top, (size_t)1);
+
+          if (top == NULL)
+          {
+            *host_error = CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
+
+            return PRV_STEP_SCRIPT_ERROR;
+          }
+
+          top->kind    = CARDANO_UPLC_FRAME_CASES;
+          top->env     = env;
+          top->as.term = term;
+          ++top;
+
+          term = term->as.cases.scrutinee;
+
+          break;
+        }
+
+        case CARDANO_UPLC_TERM_ERROR:
+        default:
         {
           return PRV_STEP_SCRIPT_ERROR;
         }
-
-        next->kind  = CARDANO_UPLC_STATE_RETURN;
-        next->ctx   = ctx->as.constr.ctx;
-        next->value = result;
-
-        return PRV_STEP_CONTINUE;
       }
-      else
+    }
+
+    /* Return: feed the value to frames until one needs another term computed. */
+    term = NULL;
+
+    while (term == NULL)
+    {
+      const cardano_uplc_value_t* function = NULL;
+      const cardano_uplc_value_t* argument = NULL;
+
+      --top;
+
+      switch (top->kind)
       {
-        cardano_uplc_frame_t* frame = NULL;
+        case CARDANO_UPLC_FRAME_AWAIT_FUN_TERM:
+        {
+          term = top->as.term;
+          env  = top->env;
 
-        *host_error = cardano_uplc_frame_new_constr(
-          machine->arena,
-          ctx->as.constr.env,
-          ctx->as.constr.tag,
-          &ctx->as.constr.fields[1],
-          ctx->as.constr.field_count - (size_t)1,
-          resolved,
-          count + (size_t)1,
-          ctx->as.constr.ctx,
-          &frame);
+          top->kind     = CARDANO_UPLC_FRAME_AWAIT_ARG;
+          top->as.value = value;
+          ++top;
 
-        if (*host_error != CARDANO_SUCCESS)
+          break;
+        }
+
+        case CARDANO_UPLC_FRAME_AWAIT_ARG:
+        {
+          function = top->as.value;
+          argument = value;
+
+          break;
+        }
+
+        case CARDANO_UPLC_FRAME_AWAIT_FUN_VALUE:
+        {
+          function = value;
+          argument = top->as.value;
+
+          break;
+        }
+
+        case CARDANO_UPLC_FRAME_FORCE:
+        {
+          if (value->kind == CARDANO_UPLC_VALUE_DELAY)
+          {
+            term = value->as.delay.body;
+            env  = value->as.delay.env;
+          }
+          else if ((value->kind == CARDANO_UPLC_VALUE_BUILTIN) && accepts_force(value))
+          {
+            /* Every builtin takes at least one argument, so a force never saturates it. */
+            value = extend_builtin(arena, value, value->as.builtin.forces + (size_t)1, NULL);
+
+            if (value == NULL)
+            {
+              *host_error = CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
+
+              return PRV_STEP_SCRIPT_ERROR;
+            }
+          }
+          else
+          {
+            return PRV_STEP_SCRIPT_ERROR;
+          }
+
+          break;
+        }
+
+        case CARDANO_UPLC_FRAME_CONSTR:
+        {
+          const cardano_uplc_term_t* constr_term = top->as.term;
+
+          top->resolved[top->index] = value;
+          top->index                += (size_t)1;
+
+          if (top->index < constr_term->as.constr.field_count)
+          {
+            term = constr_term->as.constr.fields[top->index];
+            env  = top->env;
+            ++top;
+          }
+          else
+          {
+            cardano_uplc_value_t* constr = NULL;
+
+            *host_error = cardano_uplc_value_new_constr(arena, constr_term->as.constr.tag, top->resolved, top->index, &constr);
+
+            if (*host_error != CARDANO_SUCCESS)
+            {
+              return PRV_STEP_SCRIPT_ERROR;
+            }
+
+            value = constr;
+          }
+
+          break;
+        }
+
+        case CARDANO_UPLC_FRAME_CASES:
+        {
+          const cardano_uplc_term_t*         cases           = top->as.term;
+          const cardano_uplc_value_t*        constant_fields[2] = { NULL, NULL };
+          const cardano_uplc_value_t* const* fields          = constant_fields;
+          size_t                             field_count     = (size_t)0;
+          size_t                             branch          = (size_t)0;
+
+          env = top->env;
+
+          if (value->kind == CARDANO_UPLC_VALUE_CONSTR)
+          {
+            if (value->as.constr.tag >= (uint64_t)cases->as.cases.branch_count)
+            {
+              return PRV_STEP_SCRIPT_ERROR;
+            }
+
+            branch      = (size_t)value->as.constr.tag;
+            fields      = value->as.constr.fields;
+            field_count = value->as.constr.field_count;
+          }
+          else if (value->kind == CARDANO_UPLC_VALUE_CONSTANT)
+          {
+            if (case_on_constant(machine, cases, value->as.constant, constant_fields, &field_count, &branch, host_error) != PRV_STEP_CONTINUE)
+            {
+              return PRV_STEP_SCRIPT_ERROR;
+            }
+          }
+          else
+          {
+            return PRV_STEP_SCRIPT_ERROR;
+          }
+
+          top = reserve_frames(machine, top, field_count);
+
+          if (top == NULL)
+          {
+            *host_error = CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
+
+            return PRV_STEP_SCRIPT_ERROR;
+          }
+
+          /* The first field is applied first, so it ends up on top. */
+          for (size_t i = field_count; i > (size_t)0; --i)
+          {
+            top->kind     = CARDANO_UPLC_FRAME_AWAIT_FUN_VALUE;
+            top->as.value = fields[i - (size_t)1];
+            ++top;
+          }
+
+          term = cases->as.cases.branches[branch];
+
+          break;
+        }
+
+        case CARDANO_UPLC_FRAME_NO_FRAME:
+        default:
+        {
+          *out = value;
+
+          return PRV_STEP_DONE;
+        }
+      }
+
+      if (function != NULL)
+      {
+        if (function->kind == CARDANO_UPLC_VALUE_LAMBDA)
+        {
+          env = cardano_uplc_int_env_push(arena, function->as.lambda.env, argument);
+
+          if (env == NULL)
+          {
+            *host_error = CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
+
+            return PRV_STEP_SCRIPT_ERROR;
+          }
+
+          term = function->as.lambda.body;
+        }
+        else if (function->kind == CARDANO_UPLC_VALUE_BUILTIN)
+        {
+          const cardano_uplc_value_t* result  = NULL;
+          const step_outcome_t        outcome = apply_builtin(machine, function, argument, &result, host_error);
+
+          if (outcome != PRV_STEP_CONTINUE)
+          {
+            return outcome;
+          }
+
+          value = result;
+        }
+        else
         {
           return PRV_STEP_SCRIPT_ERROR;
         }
-
-        next->kind = CARDANO_UPLC_STATE_COMPUTE;
-        next->ctx  = frame;
-        next->env  = ctx->as.constr.env;
-        next->term = ctx->as.constr.fields[0];
-
-        return PRV_STEP_CONTINUE;
       }
-
-      break;
-    }
-
-    case CARDANO_UPLC_FRAME_CASES:
-    {
-      const cardano_uplc_frame_t* branch_ctx = NULL;
-
-      if (value->kind == CARDANO_UPLC_VALUE_CONSTANT)
-      {
-        return case_on_constant(machine, ctx, value->as.constant, next, host_error);
-      }
-
-      if (value->kind != CARDANO_UPLC_VALUE_CONSTR)
-      {
-        return PRV_STEP_SCRIPT_ERROR;
-      }
-
-      if (value->as.constr.tag >= ctx->as.cases.branch_count)
-      {
-        return PRV_STEP_SCRIPT_ERROR;
-      }
-
-      *host_error = transfer_arg_stack(
-        machine,
-        value->as.constr.fields,
-        value->as.constr.field_count,
-        ctx->as.cases.ctx,
-        &branch_ctx);
-
-      if (*host_error != CARDANO_SUCCESS)
-      {
-        return PRV_STEP_SCRIPT_ERROR;
-      }
-
-      next->kind = CARDANO_UPLC_STATE_COMPUTE;
-      next->ctx  = branch_ctx;
-      next->env  = ctx->as.cases.env;
-      next->term = ctx->as.cases.branches[value->as.constr.tag];
-
-      return PRV_STEP_CONTINUE;
-    }
-
-    default:
-    {
-      return PRV_STEP_SCRIPT_ERROR;
     }
   }
 }
@@ -2147,13 +1954,10 @@ cardano_uplc_int_evaluate_to_value(
   cardano_uplc_budget_t            initial_budget,
   cardano_uplc_eval_result_t*      out)
 {
-  machine_t             machine;
-  cardano_uplc_frame_t* no_frame = NULL;
-  state_t               state;
-  cardano_error_t       error       = CARDANO_SUCCESS;
-  bool                  running     = true;
-  bool                  failed      = false;
-  bool                  unsupported = false;
+  machine_t                   machine;
+  const cardano_uplc_value_t* value   = NULL;
+  cardano_error_t             error   = CARDANO_SUCCESS;
+  step_outcome_t              outcome = PRV_STEP_DONE;
 
   if ((arena == NULL) || (program == NULL) || (program->term == NULL) || (cost_model == NULL) || (out == NULL))
   {
@@ -2162,12 +1966,14 @@ cardano_uplc_int_evaluate_to_value(
 
   machine.arena          = arena;
   machine.initial        = initial_budget;
-  machine.cost_model     = *cost_model;
+  machine.builtin_costs  = &cost_model->builtins;
   machine.semantics      = semantics;
   machine.protocol_major = protocol_major;
   machine.case_on_data   = case_on_data_available(protocol_major, program);
+  machine.stack_base     = NULL;
+  machine.stack_end      = NULL;
 
-  error = cardano_uplc_step_accumulator_init(&machine.acc, &machine.cost_model.machine);
+  error = cardano_uplc_step_accumulator_init(&machine.acc, &cost_model->machine);
 
   if (error != CARDANO_SUCCESS)
   {
@@ -2191,83 +1997,21 @@ cardano_uplc_int_evaluate_to_value(
     return CARDANO_SUCCESS;
   }
 
-  error = cardano_uplc_frame_new_no_frame(arena, &no_frame);
+  outcome = run_machine(&machine, program->term, &value, &error);
 
   if (error != CARDANO_SUCCESS)
   {
     return error;
   }
 
-  state.kind  = CARDANO_UPLC_STATE_COMPUTE;
-  state.ctx   = no_frame;
-  state.env   = NULL;
-  state.term  = program->term;
-  state.value = NULL;
-
-  while (running)
+  if (outcome == PRV_STEP_OUT_OF_BUDGET)
   {
-    state_t               next;
-    step_outcome_t        outcome      = PRV_STEP_DONE;
-    cardano_uplc_budget_t spent_before = machine.acc.spent;
+    out->status = CARDANO_UPLC_EVAL_OUT_OF_BUDGET;
+    out->spent  = cardano_uplc_step_accumulator_spent(&machine.acc);
+    out->result = NULL;
+    out->value  = NULL;
 
-    next.kind = CARDANO_UPLC_STATE_COMPUTE;
-
-    switch (state.kind)
-    {
-      case CARDANO_UPLC_STATE_COMPUTE:
-      {
-        outcome = run_compute_state(&machine, state.ctx, state.env, state.term, &next, &error);
-        break;
-      }
-
-      case CARDANO_UPLC_STATE_RETURN:
-      {
-        outcome = run_return_state(&machine, state.ctx, state.value, &next, &error);
-        break;
-      }
-
-      case CARDANO_UPLC_STATE_DONE:
-      default:
-      {
-        outcome = PRV_STEP_DONE;
-        break;
-      }
-    }
-
-    if ((outcome == PRV_STEP_SCRIPT_ERROR) && (error != CARDANO_SUCCESS))
-    {
-      return error;
-    }
-
-    if (((machine.acc.spent.cpu != spent_before.cpu) || (machine.acc.spent.mem != spent_before.mem)) && cardano_uplc_step_accumulator_is_exhausted(&machine.acc, machine.initial))
-    {
-      out->status = CARDANO_UPLC_EVAL_OUT_OF_BUDGET;
-      out->spent  = cardano_uplc_step_accumulator_spent(&machine.acc);
-      out->result = NULL;
-      out->value  = NULL;
-
-      return CARDANO_SUCCESS;
-    }
-
-    if (outcome == PRV_STEP_UNSUPPORTED_BUILTIN)
-    {
-      unsupported = true;
-      running     = false;
-    }
-    else if (outcome == PRV_STEP_SCRIPT_ERROR)
-    {
-      failed  = true;
-      running = false;
-    }
-    else if (outcome == PRV_STEP_DONE)
-    {
-      state   = next;
-      running = false;
-    }
-    else
-    {
-      state = next;
-    }
+    return CARDANO_SUCCESS;
   }
 
   error = cardano_uplc_step_accumulator_flush(&machine.acc);
@@ -2287,7 +2031,7 @@ cardano_uplc_int_evaluate_to_value(
     return CARDANO_SUCCESS;
   }
 
-  if (unsupported)
+  if (outcome == PRV_STEP_UNSUPPORTED_BUILTIN)
   {
     out->status = CARDANO_UPLC_EVAL_UNSUPPORTED_BUILTIN;
     out->spent  = cardano_uplc_step_accumulator_spent(&machine.acc);
@@ -2297,7 +2041,7 @@ cardano_uplc_int_evaluate_to_value(
     return CARDANO_SUCCESS;
   }
 
-  if (failed)
+  if (outcome != PRV_STEP_DONE)
   {
     out->status = CARDANO_UPLC_EVAL_ERROR_TERM;
     out->spent  = cardano_uplc_step_accumulator_spent(&machine.acc);
@@ -2310,7 +2054,7 @@ cardano_uplc_int_evaluate_to_value(
   out->status = CARDANO_UPLC_EVAL_SUCCESS;
   out->spent  = cardano_uplc_step_accumulator_spent(&machine.acc);
   out->result = NULL;
-  out->value  = state.value;
+  out->value  = value;
 
   return CARDANO_SUCCESS;
 }
