@@ -796,24 +796,20 @@ software_sign_data(
   if ((pass_len <= 0) || (pass_len > 128))
   {
     result = CARDANO_ERROR_INVALID_PASSPHRASE;
-    goto cleanup;
   }
-
-  result = cardano_crypto_emip3_decrypt(
-    cardano_buffer_get_data(context->encrypted_data),
-    cardano_buffer_get_size(context->encrypted_data),
-    passphrase,
-    (size_t)pass_len,
-    &decrypted_data);
+  else
+  {
+    result = cardano_crypto_emip3_decrypt(
+      cardano_buffer_get_data(context->encrypted_data),
+      cardano_buffer_get_size(context->encrypted_data),
+      passphrase,
+      (size_t)pass_len,
+      &decrypted_data);
+  }
 
   sodium_memzero(passphrase, sizeof(passphrase));
 
-  if (result != CARDANO_SUCCESS)
-  {
-    goto cleanup;
-  }
-
-  if (bip32)
+  if ((result == CARDANO_SUCCESS) && bip32)
   {
     result = context->root_backed
       ? cardano_bip32_private_key_from_bytes(cardano_buffer_get_data(decrypted_data), cardano_buffer_get_size(decrypted_data), &root_key)
@@ -837,35 +833,28 @@ software_sign_data(
       result = cardano_bip32_private_key_to_ed25519_key(child_key, &private_key);
     }
   }
-  else if (cardano_buffer_get_size(decrypted_data) == 64U)
+  else if ((result == CARDANO_SUCCESS) && (cardano_buffer_get_size(decrypted_data) == 64U))
   {
     result = cardano_ed25519_private_key_from_extended_bytes(cardano_buffer_get_data(decrypted_data), cardano_buffer_get_size(decrypted_data), &private_key);
   }
-  else
+  else if (result == CARDANO_SUCCESS)
   {
     result = cardano_ed25519_private_key_from_normal_bytes(cardano_buffer_get_data(decrypted_data), cardano_buffer_get_size(decrypted_data), &private_key);
   }
 
   cardano_buffer_memzero(decrypted_data);
   cardano_buffer_unref(&decrypted_data);
-  decrypted_data = NULL;
-
-  if (result != CARDANO_SUCCESS)
-  {
-    goto cleanup;
-  }
-
-  result = cardano_ed25519_private_key_sign(private_key, data, data_size, signature);
 
   if (result == CARDANO_SUCCESS)
   {
-    result = cardano_ed25519_private_key_get_public_key(private_key, public_key);
+    result = cardano_ed25519_private_key_sign(private_key, data, data_size, signature);
+
+    if (result == CARDANO_SUCCESS)
+    {
+      result = cardano_ed25519_private_key_get_public_key(private_key, public_key);
+    }
   }
 
-cleanup:
-  sodium_memzero(passphrase, sizeof(passphrase));
-  cardano_buffer_memzero(decrypted_data);
-  cardano_buffer_unref(&decrypted_data);
   cardano_ed25519_private_key_unref(&private_key);
   cardano_bip32_private_key_unref(&child_key);
   cardano_bip32_private_key_unref(&root_key);
