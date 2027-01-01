@@ -27,6 +27,7 @@
 
 #include "../../allocators.h"
 #include "../arena/uplc_arena.h"
+#include "../arena/uplc_arena_inline.h"
 #include "../ast/uplc_int.h"
 #include "../cost/uplc_ex_mem.h"
 #include "bls.h"
@@ -346,6 +347,70 @@ static const byte_t CARDANO_UPLC_BLS_SCALAR_PERIOD[CARDANO_UPLC_BLS_SCALAR_SIZE]
 /* STATIC FUNCTIONS **********************************************************/
 
 /**
+ * \brief The type of Data constants.
+ */
+static const cardano_uplc_type_t DATA_TYPE = { CARDANO_UPLC_TYPE_DATA, NULL, NULL };
+
+/**
+ * \brief The type of pairs of Data constants.
+ */
+static const cardano_uplc_type_t DATA_PAIR_TYPE = { CARDANO_UPLC_TYPE_PAIR, &DATA_TYPE, &DATA_TYPE };
+
+/**
+ * \brief The two boolean constants, indexed by their value.
+ */
+static const cardano_uplc_constant_t BOOL_CONSTANTS[2] = {
+  { CARDANO_UPLC_TYPE_BOOL, { .boolean = false } },
+  { CARDANO_UPLC_TYPE_BOOL, { .boolean = true } }
+};
+
+/**
+ * \brief The two boolean values, indexed by their value.
+ *
+ * Their size is filled in, so nothing ever writes to them.
+ */
+static const cardano_uplc_value_t BOOL_VALUES[2] = {
+  { .kind = CARDANO_UPLC_VALUE_CONSTANT, .ex_mem = 1, .as = { .constant = &BOOL_CONSTANTS[0] } },
+  { .kind = CARDANO_UPLC_VALUE_CONSTANT, .ex_mem = 1, .as = { .constant = &BOOL_CONSTANTS[1] } }
+};
+
+/**
+ * \brief Allocates a constant together with the value that wraps it.
+ *
+ * \param[in] arena The arena to allocate from.
+ * \param[in] kind The kind of the constant.
+ * \param[out] out On success, the value.
+ *
+ * \return The constant, whose payload the caller fills in, or NULL when the arena
+ *         cannot serve it.
+ */
+static inline cardano_uplc_constant_t*
+alloc_boxed_constant(struct cardano_uplc_arena_t* arena, const cardano_uplc_type_kind_t kind, const cardano_uplc_value_t** out)
+{
+  typedef struct
+  {
+      cardano_uplc_constant_t constant;
+      cardano_uplc_value_t    value;
+  } boxed_t;
+
+  boxed_t* boxed = (boxed_t*)cardano_uplc_int_arena_node(arena, offsetof(boxed_t, value) + offsetof(cardano_uplc_value_t, as) + sizeof(boxed->value.as.constant));
+
+  if (boxed == NULL)
+  {
+    return NULL;
+  }
+
+  boxed->constant.kind     = kind;
+  boxed->value.kind        = CARDANO_UPLC_VALUE_CONSTANT;
+  boxed->value.ex_mem      = CARDANO_UPLC_VALUE_EX_MEM_UNCOMPUTED;
+  boxed->value.as.constant = &boxed->constant;
+
+  *out = &boxed->value;
+
+  return &boxed->constant;
+}
+
+/**
  * \brief Reads the constant a value wraps, if it is a constant value.
  *
  * A non-constant value (a delay, lambda, builtin or constr) is reported by
@@ -476,23 +541,16 @@ result_integer_from_int(
   int64_t                      n,
   const cardano_uplc_value_t** out)
 {
-  cardano_uplc_constant_t* constant = NULL;
-  cardano_uplc_value_t*    result   = NULL;
-  cardano_error_t          error    = cardano_uplc_constant_new_integer_small(arena, n, &constant);
+  cardano_uplc_constant_t* constant = alloc_boxed_constant(arena, CARDANO_UPLC_TYPE_INTEGER, out);
 
-  if (error != CARDANO_SUCCESS)
+  if (constant == NULL)
   {
-    return error;
+    return CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
   }
 
-  error = cardano_uplc_value_new_constant(arena, constant, &result);
-
-  if (error != CARDANO_SUCCESS)
-  {
-    return error;
-  }
-
-  *out = result;
+  constant->as.integer.is_small = true;
+  constant->as.integer.small    = n;
+  constant->as.integer.big      = NULL;
 
   return CARDANO_SUCCESS;
 }
@@ -886,23 +944,9 @@ result_bool(
   bool                         value,
   const cardano_uplc_value_t** out)
 {
-  cardano_uplc_constant_t* constant = NULL;
-  cardano_uplc_value_t*    result   = NULL;
-  cardano_error_t          error    = cardano_uplc_constant_new_bool(arena, value, &constant);
+  (void)arena;
 
-  if (error != CARDANO_SUCCESS)
-  {
-    return error;
-  }
-
-  error = cardano_uplc_value_new_constant(arena, constant, &result);
-
-  if (error != CARDANO_SUCCESS)
-  {
-    return error;
-  }
-
-  *out = result;
+  *out = &BOOL_VALUES[value ? 1 : 0];
 
   return CARDANO_SUCCESS;
 }
@@ -3863,29 +3907,20 @@ result_data_node(
   const cardano_uplc_value_t** out)
 {
   cardano_uplc_constant_t* constant = NULL;
-  cardano_uplc_value_t*    result   = NULL;
-  cardano_error_t          error    = CARDANO_SUCCESS;
 
   if (data == NULL)
   {
     return CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
   }
 
-  error = cardano_uplc_int_constant_new_data_node(arena, data, &constant);
+  constant = alloc_boxed_constant(arena, CARDANO_UPLC_TYPE_DATA, out);
 
-  if (error != CARDANO_SUCCESS)
+  if (constant == NULL)
   {
-    return error;
+    return CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
   }
 
-  error = cardano_uplc_value_new_constant(arena, constant, &result);
-
-  if (error != CARDANO_SUCCESS)
-  {
-    return error;
-  }
-
-  *out = result;
+  constant->as.data = data;
 
   return CARDANO_SUCCESS;
 }
@@ -4435,7 +4470,6 @@ body_un_map_data(
   cardano_error_t*                   host_error)
 {
   const cardano_uplc_data_t*      data       = NULL;
-  cardano_uplc_type_t*            pair_type  = NULL;
   const cardano_uplc_constant_t** items      = NULL;
   cardano_uplc_constant_t*        list_const = NULL;
   cardano_uplc_value_t*           result     = NULL;
@@ -4448,13 +4482,6 @@ body_un_map_data(
   }
 
   if (data->kind != CARDANO_UPLC_DATA_KIND_MAP)
-  {
-    return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-  }
-
-  *host_error = type_pair_data(arena, &pair_type);
-
-  if (*host_error != CARDANO_SUCCESS)
   {
     return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
   }
@@ -4499,7 +4526,7 @@ body_un_map_data(
     items[i] = pair_const;
   }
 
-  *host_error = cardano_uplc_constant_new_list(arena, pair_type, items, count, &list_const);
+  *host_error = cardano_uplc_constant_new_list(arena, &DATA_PAIR_TYPE, items, count, &list_const);
 
   if (*host_error == CARDANO_SUCCESS)
   {
@@ -4599,24 +4626,9 @@ body_un_i_data(
 
   if (data->as.integer.is_small)
   {
-    cardano_uplc_constant_t* constant = NULL;
-    cardano_uplc_value_t*    result   = NULL;
+    *host_error = result_integer_from_int(arena, data->as.integer.small, out_result);
 
-    *host_error = cardano_uplc_constant_new_integer_small(arena, data->as.integer.small, &constant);
-
-    if (*host_error == CARDANO_SUCCESS)
-    {
-      *host_error = cardano_uplc_value_new_constant(arena, constant, &result);
-    }
-
-    if (*host_error != CARDANO_SUCCESS)
-    {
-      return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
-    }
-
-    *out_result = result;
-
-    return CARDANO_UPLC_BUILTIN_OUTCOME_OK;
+    return (*host_error == CARDANO_SUCCESS) ? CARDANO_UPLC_BUILTIN_OUTCOME_OK : CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
   }
 
   {
@@ -4679,9 +4691,20 @@ body_un_b_data(
     return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
   }
 
-  *host_error = result_bytes_from(arena, data->as.bytes.data, data->as.bytes.size, out_result);
+  /* The bytes of a data node live as long as the arena, so they are shared. */
+  cardano_uplc_constant_t* constant = alloc_boxed_constant(arena, CARDANO_UPLC_TYPE_BYTE_STRING, out_result);
 
-  return (*host_error == CARDANO_SUCCESS) ? CARDANO_UPLC_BUILTIN_OUTCOME_OK : CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
+  if (constant == NULL)
+  {
+    *host_error = CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
+
+    return CARDANO_UPLC_BUILTIN_OUTCOME_SCRIPT_ERROR;
+  }
+
+  constant->as.bytes.data = data->as.bytes.data;
+  constant->as.bytes.size = data->as.bytes.size;
+
+  return CARDANO_UPLC_BUILTIN_OUTCOME_OK;
 }
 
 /**
@@ -9087,41 +9110,42 @@ cardano_uplc_int_data_list_from_nodes(
   const size_t                      count,
   cardano_uplc_constant_t**         out)
 {
-  cardano_uplc_type_t*            data_type = NULL;
   const cardano_uplc_constant_t** items     = NULL;
   size_t                          i         = 0U;
-  cardano_error_t                 error     = type_data(arena, &data_type);
-
-  if (error != CARDANO_SUCCESS)
-  {
-    return error;
-  }
 
   if (count > 0U)
   {
-    items = (const cardano_uplc_constant_t**)cardano_uplc_arena_alloc(arena, sizeof(*items) * count, 0U);
+    /* The constants follow the array that points to them. */
+    cardano_uplc_constant_t* constants = NULL;
+
+    if (count > (SIZE_MAX / (sizeof(*items) + sizeof(*constants))))
+    {
+      return CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
+    }
+
+    items = (const cardano_uplc_constant_t**)cardano_uplc_int_arena_node(arena, (sizeof(*items) + sizeof(*constants)) * count);
 
     if (items == NULL)
     {
       return CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
     }
-  }
 
-  for (i = 0U; i < count; ++i)
-  {
-    cardano_uplc_constant_t* constant = NULL;
+    constants = (cardano_uplc_constant_t*)((void*)&items[count]);
 
-    error = cardano_uplc_int_constant_new_data_node(arena, nodes[i], &constant);
-
-    if (error != CARDANO_SUCCESS)
+    for (i = 0U; i < count; ++i)
     {
-      return error;
-    }
+      if (nodes[i] == NULL)
+      {
+        return CARDANO_ERROR_POINTER_IS_NULL;
+      }
 
-    items[i] = constant;
+      constants[i].kind    = CARDANO_UPLC_TYPE_DATA;
+      constants[i].as.data = nodes[i];
+      items[i]             = &constants[i];
+    }
   }
 
-  return cardano_uplc_constant_new_list(arena, data_type, items, count, out);
+  return cardano_uplc_constant_new_list(arena, &DATA_TYPE, items, count, out);
 }
 
 bool
