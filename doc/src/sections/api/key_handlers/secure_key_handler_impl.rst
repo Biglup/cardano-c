@@ -30,3 +30,7 @@ Secure Key Handler Implentation
 ------------
 
 .. doxygentypedef:: cardano_serialize_secure_key_handler_func_t
+
+------------
+
+.. doxygentypedef:: cardano_sign_data_secure_key_handler_func_t
