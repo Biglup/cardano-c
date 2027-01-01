@@ -1851,11 +1851,12 @@ TEST(cardano_uplc_flat_decode_constant, propagatesTypeNodeAllocationFailure)
 
 TEST(cardano_uplc_flat_decode_constant, propagatesValueAllocationFailure)
 {
-  // Arrange: integer value allocation fails partway through the decode.
+  // Arrange: integer value allocation fails partway through the decode. Only
+  // integers of more than 62 bits are read into a bigint.
   BitWriter w;
   w.type_tag(0U);
   w.end_type_list();
-  w.integer(123456789);
+  w.integer(INT64_MAX);
 
   cardano_uplc_arena_t*    arena    = make_arena();
   cardano_uplc_constant_t* constant = nullptr;

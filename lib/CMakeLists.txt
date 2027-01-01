@@ -225,6 +225,13 @@ IF(CMAKE_COMPILER_IS_GNUC)
           "${CMAKE_C_FLAGS} -std=c99 -pedantic-errors -Wall -Wextra -Werror -Wswitch-enum -DHAVE_CONFIG_H")
 ENDIF()
 
+# The evaluator copies runs of at most eight pointers, which GCC would otherwise
+# turn into calls to memmove.
+IF(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+  SET_SOURCE_FILES_PROPERTIES("${CMAKE_CURRENT_SOURCE_DIR}/src/uplc/machine/uplc_machine.c"
+          PROPERTIES COMPILE_OPTIONS "-fno-tree-loop-distribute-patterns")
+ENDIF()
+
 # Link-time optimization for release builds. Compiling the library sources as a
 # whole lets the hot interpreter paths inline the arena allocator, the bit
 # reader and the value constructors across translation units, which a per-file

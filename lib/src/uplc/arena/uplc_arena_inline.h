@@ -26,6 +26,8 @@
 
 #include "uplc_arena.h"
 
+#include "../uplc_compiler.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -109,7 +111,7 @@ cardano_uplc_int_arena_bump(cardano_uplc_arena_t* arena, const size_t size, cons
   const size_t    pad   = (size_t)((~start + 1U) & ((uintptr_t)align - 1U));
   const size_t    room  = (size_t)(limit - start);
 
-  if ((start != 0U) && (pad <= room) && (size <= (room - pad)))
+  if (CARDANO_UPLC_INT_LIKELY((start != 0U) && (pad <= room) && (size <= (room - pad))))
   {
     // cppcheck-suppress misra-c2012-18.4; Reason: pointer arithmetic over a contiguous arena buffer
     byte_t* result = arena->cursor + pad;

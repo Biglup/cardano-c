@@ -1458,9 +1458,10 @@ cardano_uplc_builtin_cost(
     s[i]                            = arg_ex_mem(arg, costs_strings_by_utf8_bytes);
   }
 
-  switch (func)
+  /* Cast to int: -Wswitch-enum would want the builtins sized by ex-mem listed too. */
+  switch ((int)func)
   {
-    case CARDANO_UPLC_BUILTIN_INTEGER_TO_BYTE_STRING:
+    case (int)CARDANO_UPLC_BUILTIN_INTEGER_TO_BYTE_STRING:
     {
       if (arg_count > 1U)
       {
@@ -1469,7 +1470,7 @@ cardano_uplc_builtin_cost(
 
       break;
     }
-    case CARDANO_UPLC_BUILTIN_REPLICATE_BYTE:
+    case (int)CARDANO_UPLC_BUILTIN_REPLICATE_BYTE:
     {
       if (arg_count > 0U)
       {
@@ -1478,7 +1479,7 @@ cardano_uplc_builtin_cost(
 
       break;
     }
-    case CARDANO_UPLC_BUILTIN_WRITE_BITS:
+    case (int)CARDANO_UPLC_BUILTIN_WRITE_BITS:
     {
       if (arg_count > 1U)
       {
@@ -1487,8 +1488,8 @@ cardano_uplc_builtin_cost(
 
       break;
     }
-    case CARDANO_UPLC_BUILTIN_SHIFT_BYTE_STRING:
-    case CARDANO_UPLC_BUILTIN_ROTATE_BYTE_STRING:
+    case (int)CARDANO_UPLC_BUILTIN_SHIFT_BYTE_STRING:
+    case (int)CARDANO_UPLC_BUILTIN_ROTATE_BYTE_STRING:
     {
       if (arg_count > 1U)
       {
@@ -1497,7 +1498,7 @@ cardano_uplc_builtin_cost(
 
       break;
     }
-    case CARDANO_UPLC_BUILTIN_DROP_LIST:
+    case (int)CARDANO_UPLC_BUILTIN_DROP_LIST:
     {
       if (arg_count > 0U)
       {
@@ -1511,7 +1512,7 @@ cardano_uplc_builtin_cost(
 
       break;
     }
-    case CARDANO_UPLC_BUILTIN_LIST_TO_ARRAY:
+    case (int)CARDANO_UPLC_BUILTIN_LIST_TO_ARRAY:
     {
       if (arg_count > 0U)
       {
@@ -1520,9 +1521,9 @@ cardano_uplc_builtin_cost(
 
       break;
     }
-    case CARDANO_UPLC_BUILTIN_BLS12_381_G1_MULTI_SCALAR_MUL:
-    case CARDANO_UPLC_BUILTIN_BLS12_381_G2_MULTI_SCALAR_MUL:
-    case CARDANO_UPLC_BUILTIN_MULTI_INDEX_ARRAY:
+    case (int)CARDANO_UPLC_BUILTIN_BLS12_381_G1_MULTI_SCALAR_MUL:
+    case (int)CARDANO_UPLC_BUILTIN_BLS12_381_G2_MULTI_SCALAR_MUL:
+    case (int)CARDANO_UPLC_BUILTIN_MULTI_INDEX_ARRAY:
     {
       if (arg_count > 0U)
       {
@@ -1536,7 +1537,7 @@ cardano_uplc_builtin_cost(
 
       break;
     }
-    case CARDANO_UPLC_BUILTIN_INSERT_COIN:
+    case (int)CARDANO_UPLC_BUILTIN_INSERT_COIN:
     {
       if (arg_count > 3U)
       {
@@ -1545,7 +1546,7 @@ cardano_uplc_builtin_cost(
 
       break;
     }
-    case CARDANO_UPLC_BUILTIN_LOOKUP_COIN:
+    case (int)CARDANO_UPLC_BUILTIN_LOOKUP_COIN:
     {
       if (arg_count > 2U)
       {
@@ -1554,8 +1555,8 @@ cardano_uplc_builtin_cost(
 
       break;
     }
-    case CARDANO_UPLC_BUILTIN_UNION_VALUE:
-    case CARDANO_UPLC_BUILTIN_VALUE_CONTAINS:
+    case (int)CARDANO_UPLC_BUILTIN_UNION_VALUE:
+    case (int)CARDANO_UPLC_BUILTIN_VALUE_CONTAINS:
     {
       if (arg_count > 0U)
       {
@@ -1569,7 +1570,7 @@ cardano_uplc_builtin_cost(
 
       break;
     }
-    case CARDANO_UPLC_BUILTIN_VALUE_DATA:
+    case (int)CARDANO_UPLC_BUILTIN_VALUE_DATA:
     {
       if (arg_count > 0U)
       {
@@ -1578,7 +1579,7 @@ cardano_uplc_builtin_cost(
 
       break;
     }
-    case CARDANO_UPLC_BUILTIN_UN_VALUE_DATA:
+    case (int)CARDANO_UPLC_BUILTIN_UN_VALUE_DATA:
     {
       if (arg_count > 0U)
       {
@@ -1587,7 +1588,7 @@ cardano_uplc_builtin_cost(
 
       break;
     }
-    case CARDANO_UPLC_BUILTIN_SCALE_VALUE:
+    case (int)CARDANO_UPLC_BUILTIN_SCALE_VALUE:
     {
       if (arg_count > 1U)
       {
@@ -1596,7 +1597,7 @@ cardano_uplc_builtin_cost(
 
       break;
     }
-    case CARDANO_UPLC_BUILTIN_POLICIES:
+    case (int)CARDANO_UPLC_BUILTIN_POLICIES:
     {
       if (arg_count > 0U)
       {
@@ -1605,8 +1606,8 @@ cardano_uplc_builtin_cost(
 
       break;
     }
-    case CARDANO_UPLC_BUILTIN_KEEP_POLICIES:
-    case CARDANO_UPLC_BUILTIN_DROP_POLICIES:
+    case (int)CARDANO_UPLC_BUILTIN_KEEP_POLICIES:
+    case (int)CARDANO_UPLC_BUILTIN_DROP_POLICIES:
     {
       if (arg_count > 0U)
       {

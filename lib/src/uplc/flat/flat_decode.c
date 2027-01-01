@@ -1590,6 +1590,49 @@ read_case(
 }
 
 /**
+ * \brief The number of arguments \ref read_term keeps waiting before it recurses.
+ */
+enum
+{
+  PENDING_TERMS_MAX = 48
+};
+
+/**
+ * \brief A term still to be read.
+ */
+typedef struct
+{
+    const cardano_uplc_term_t** slot;
+    size_t                      nesting;
+} pending_term_t;
+
+/**
+ * \brief Moves a reader to a bit offset.
+ *
+ * \param[in,out] reader The reader.
+ * \param[in] offset The offset from the start of the buffer, in bits.
+ */
+static inline void
+seek_bit(cardano_uplc_flat_reader_t* reader, const size_t offset)
+{
+  reader->byte_pos = offset >> 3U;
+  reader->bit_pos  = (uint8_t)(offset & 7U);
+}
+
+/**
+ * \brief Gives the bit offset of a reader.
+ *
+ * \param[in] reader The reader.
+ *
+ * \return The offset from the start of the buffer, in bits.
+ */
+static inline size_t
+tell_bit(const cardano_uplc_flat_reader_t* reader)
+{
+  return (reader->byte_pos << 3U) + (size_t)reader->bit_pos;
+}
+
+/**
  * \brief Reads a single term, dispatching on the 4-bit term tag.
  *
  * Recursion through the nested forms is bounded by \ref FLAT_TERM_MAX_DEPTH so a
@@ -1614,41 +1657,78 @@ read_term(
   const size_t                depth,
   const cardano_uplc_term_t** term)
 {
+  const byte_t*               buffer  = reader->buffer;
+  const size_t                size    = reader->size;
+  size_t                      offset  = tell_bit(reader);
   const cardano_uplc_term_t** slot    = term;
   size_t                      nesting = depth;
+  size_t                      waiting = 0U;
+  pending_term_t              pending[PENDING_TERMS_MAX];
 
   /*
-   * Each pass reads one term into the slot its parent keeps for it. The last child
-   * of a term is read by the next pass, so only the function of an application and
-   * the children of constr and case recurse.
+   * Each pass reads one term into the slot its parent keeps for it, and the
+   * argument of an application waits in pending while its function is read. The
+   * position is kept in a local variable and given back to the reader around calls.
    */
   while (slot != NULL)
   {
-    cardano_uplc_term_t* built  = NULL;
-    uint8_t              tag    = 0U;
-    cardano_error_t      result = CARDANO_SUCCESS;
+    cardano_uplc_term_t* built     = NULL;
+    const size_t         byte_pos  = offset >> 3U;
+    const uint32_t       bit_pos   = (uint32_t)(offset & 7U);
+    uint32_t             window    = 0U;
+    cardano_error_t      result    = CARDANO_SUCCESS;
+    bool                 is_closed = false;
 
-    if (nesting > FLAT_TERM_MAX_DEPTH)
+    if ((nesting > FLAT_TERM_MAX_DEPTH) || (byte_pos >= size))
     {
       return CARDANO_ERROR_DECODING;
     }
 
-    if (!cardano_uplc_int_flat_bits(reader, (uint32_t)FLAT_TERM_TAG_BITS, &tag))
+    /* The window holds the tag and, for a short variable, its whole index. */
+    window = (uint32_t)buffer[byte_pos] << 16U;
+
+    if ((size - byte_pos) > 2U)
+    {
+      window |= ((uint32_t)buffer[byte_pos + 1U] << 8U) | (uint32_t)buffer[byte_pos + 2U];
+    }
+    else if ((size - byte_pos) > 1U)
+    {
+      window |= (uint32_t)buffer[byte_pos + 1U] << 8U;
+    }
+    else if (bit_pos > 4U)
     {
       return CARDANO_ERROR_DECODING;
     }
+    else
+    {
+      /* The tag ends in the last byte. */
+    }
 
-    switch ((term_tag_t)tag)
+    window = (window << (8U + bit_pos));
+    offset += FLAT_TERM_TAG_BITS;
+
+    switch ((term_tag_t)(window >> 28U))
     {
       case FLAT_TERM_TAG_VAR:
       {
-        size_t index = 0U;
+        size_t index = (size_t)((window >> 20U) & 0xFFU);
 
-        result = cardano_uplc_int_flat_word(reader, &index);
-
-        if (result != CARDANO_SUCCESS)
+        if ((index >= 0x80U) || ((size - byte_pos) <= 2U))
         {
-          return result;
+          seek_bit(reader, offset);
+
+          result = cardano_uplc_flat_reader_word(reader, &index);
+
+          if (result != CARDANO_SUCCESS)
+          {
+            return result;
+          }
+
+          offset = tell_bit(reader);
+        }
+        else
+        {
+          offset += 8U;
         }
 
         built = new_term(arena, CARDANO_UPLC_TERM_VAR, sizeof(built->as.var_index));
@@ -1660,7 +1740,39 @@ read_term(
 
         built->as.var_index = (uint64_t)index;
         *slot               = built;
-        slot                = NULL;
+        is_closed           = true;
+
+        break;
+      }
+
+      case FLAT_TERM_TAG_APPLY:
+      {
+        built = new_term(arena, CARDANO_UPLC_TERM_APPLY, sizeof(built->as.apply));
+
+        if (built == NULL)
+        {
+          return CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
+        }
+
+        *slot   = built;
+        nesting += 1U;
+
+        if (waiting < (size_t)PENDING_TERMS_MAX)
+        {
+          pending[waiting].slot    = &built->as.apply.argument;
+          pending[waiting].nesting = nesting;
+          waiting                  += 1U;
+          slot                     = &built->as.apply.function;
+        }
+        else
+        {
+          seek_bit(reader, offset);
+
+          // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
+          result = read_term(arena, reader, rules, nesting, &built->as.apply.function);
+          offset = tell_bit(reader);
+          slot   = &built->as.apply.argument;
+        }
 
         break;
       }
@@ -1669,11 +1781,12 @@ read_term(
       case FLAT_TERM_TAG_LAMBDA:
       case FLAT_TERM_TAG_FORCE:
       {
+        const term_tag_t         tag  = (term_tag_t)(window >> 28U);
         cardano_uplc_term_kind_t kind = CARDANO_UPLC_TERM_LAMBDA;
 
-        if (tag != (uint8_t)FLAT_TERM_TAG_LAMBDA)
+        if (tag != FLAT_TERM_TAG_LAMBDA)
         {
-          kind = (tag == (uint8_t)FLAT_TERM_TAG_DELAY) ? CARDANO_UPLC_TERM_DELAY : CARDANO_UPLC_TERM_FORCE;
+          kind = (tag == FLAT_TERM_TAG_DELAY) ? CARDANO_UPLC_TERM_DELAY : CARDANO_UPLC_TERM_FORCE;
         }
 
         built = new_term(arena, kind, sizeof(built->as.unary));
@@ -1690,29 +1803,11 @@ read_term(
         break;
       }
 
-      case FLAT_TERM_TAG_APPLY:
-      {
-        built = new_term(arena, CARDANO_UPLC_TERM_APPLY, sizeof(built->as.apply));
-
-        if (built == NULL)
-        {
-          return CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
-        }
-
-        nesting += 1U;
-
-        // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
-        result = read_term(arena, reader, rules, nesting, &built->as.apply.function);
-
-        *slot = built;
-        slot  = &built->as.apply.argument;
-
-        break;
-      }
-
       case FLAT_TERM_TAG_CONSTANT:
       {
         cardano_uplc_constant_t* constant = NULL;
+
+        seek_bit(reader, offset);
 
         result = read_constant(arena, reader, rules, &constant);
 
@@ -1721,43 +1816,53 @@ read_term(
           result = cardano_uplc_term_new_constant(arena, constant, &built);
         }
 
-        *slot = built;
-        slot  = NULL;
+        offset    = tell_bit(reader);
+        *slot     = built;
+        is_closed = true;
 
         break;
       }
 
       case FLAT_TERM_TAG_ERROR:
       {
-        result = cardano_uplc_term_new_error(arena, &built);
-        *slot  = built;
-        slot   = NULL;
+        result    = cardano_uplc_term_new_error(arena, &built);
+        *slot     = built;
+        is_closed = true;
 
         break;
       }
 
       case FLAT_TERM_TAG_BUILTIN:
       {
-        result = read_builtin(arena, reader, rules, slot);
-        slot   = NULL;
+        seek_bit(reader, offset);
+
+        result    = read_builtin(arena, reader, rules, slot);
+        offset    = tell_bit(reader);
+        is_closed = true;
 
         break;
       }
 
       case FLAT_TERM_TAG_CONSTR:
       {
+        seek_bit(reader, offset);
+
         // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
-        result = read_constr(arena, reader, rules, nesting, slot);
-        slot   = NULL;
+        result    = read_constr(arena, reader, rules, nesting, slot);
+        offset    = tell_bit(reader);
+        is_closed = true;
 
         break;
       }
 
       case FLAT_TERM_TAG_CASE:
       {
+        seek_bit(reader, offset);
+
         // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
-        result = read_case(arena, reader, rules, nesting, slot);
-        slot   = NULL;
+        result    = read_case(arena, reader, rules, nesting, slot);
+        offset    = tell_bit(reader);
+        is_closed = true;
 
         break;
       }
@@ -1772,7 +1877,21 @@ read_term(
     {
       return result;
     }
+
+    if (is_closed)
+    {
+      slot = NULL;
+
+      if (waiting > 0U)
+      {
+        waiting -= 1U;
+        slot    = pending[waiting].slot;
+        nesting = pending[waiting].nesting;
+      }
+    }
   }
+
+  seek_bit(reader, offset);
 
   return CARDANO_SUCCESS;
 }
@@ -1902,7 +2021,16 @@ cardano_uplc_flat_decode_term(
     return CARDANO_ERROR_POINTER_IS_NULL;
   }
 
-  return read_term(arena, reader, &UNRESTRICTED_RULES, 0U, term);
+  const cardano_uplc_term_t* decoded = NULL;
+  cardano_error_t            result  = read_term(arena, reader, &UNRESTRICTED_RULES, 0U, &decoded);
+
+  /* A failed decode leaves a partial term, which the caller must not see. */
+  if (result == CARDANO_SUCCESS)
+  {
+    *term = decoded;
+  }
+
+  return result;
 }
 
 cardano_error_t
