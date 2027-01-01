@@ -28,6 +28,10 @@
 
 #include "uplc/arena/uplc_arena.h"
 #include "uplc/ast/uplc_program.h"
+#include "uplc/builtins/uplc_builtin_semantics.h"
+#include "uplc/cost/uplc_builtin_costs.h"
+#include "uplc/cost/uplc_cost_model.h"
+#include "uplc/cost/uplc_machine_costs.h"
 #include "uplc/flat/flat_decode.h"
 #include "uplc/flat/flat_reader.h"
 #include "uplc/machine/uplc_machine.h"
@@ -52,7 +56,7 @@ static const size_t MIN_ITERATIONS = 50U;
 /**
  * \brief Time budget of the measured phase per script, in nanoseconds.
  */
-static const uint64_t TIME_BUDGET_NS = 5000000000ULL;
+static uint64_t time_budget_ns = 5000000000ULL;
 
 /**
  * \brief Hard cap on measured iterations per script.
@@ -82,44 +86,96 @@ now_ns(void)
 }
 
 /**
- * \brief Runs one full benchmark iteration: flat-decode then CEK evaluation.
+ * \brief Flat-decodes a script.
  *
- * Evaluates under Plutus V3 semantics with an effectively unlimited budget,
- * matching the benchmark suite's methodology.
- *
- * \param[in] arena The arena serving every interior allocation of the
- *            iteration; the caller resets it between iterations.
+ * \param[in] arena The arena that owns the decoded program.
  * \param[in] bytes The raw flat bytes of the script.
  * \param[in] size The number of bytes in \p bytes.
- * \param[out] result The script outcome and spent budget.
+ * \param[out] program The decoded program.
  *
- * \return 0 when the host decoded and evaluated the script (whatever the
- *         script outcome), or -1 on a decode or evaluation host error.
+ * \return 0 on success, or -1 on a decode error.
  */
 static int
-evaluate_script(cardano_uplc_arena_t* arena, const byte_t* bytes, const size_t size, cardano_uplc_eval_result_t* result)
+decode_script(cardano_uplc_arena_t* arena, const byte_t* bytes, const size_t size, const cardano_uplc_program_t** program)
 {
-  cardano_uplc_flat_reader_t    reader;
-  const cardano_uplc_program_t* program = NULL;
+  cardano_uplc_flat_reader_t reader;
 
   if (cardano_uplc_flat_reader_init(&reader, bytes, size) != CARDANO_SUCCESS)
   {
     return -1;
   }
 
-  if (cardano_uplc_flat_decode_program(arena, &reader, &program) != CARDANO_SUCCESS)
+  return (cardano_uplc_flat_decode_program(arena, &reader, program) == CARDANO_SUCCESS) ? 0 : -1;
+}
+
+/**
+ * \brief Returns the default Plutus V3 cost model at protocol version 11.
+ *
+ * The model is built once per process, as a node does per protocol parameters
+ * update; it equals the one \ref cardano_uplc_evaluate builds on every call.
+ *
+ * \param[in] semantics The builtin semantics variant.
+ *
+ * \return The cost model.
+ */
+static const cardano_uplc_cost_model_t*
+get_cost_model(const cardano_uplc_builtin_semantics_t semantics)
+{
+  static cardano_uplc_cost_model_t model;
+  static int                       is_built = 0;
+
+  if (is_built == 0)
+  {
+    model.machine  = cardano_uplc_machine_costs_default(CARDANO_UPLC_COST_MODEL_VERSION_V3);
+    model.builtins = cardano_uplc_builtin_costs_v3();
+    cardano_uplc_builtin_costs_select_division_shapes(&model.builtins, semantics);
+    is_built = 1;
+  }
+
+  return &model;
+}
+
+/**
+ * \brief Evaluates a decoded program under Plutus V3 semantics with an
+ *        effectively unlimited budget.
+ *
+ * \param[in] arena The arena that owns \p program and serves the evaluation.
+ * \param[in] program The decoded program.
+ * \param[out] result The script outcome and spent budget.
+ *
+ * \return 0 when the host ran the script (whatever the outcome), -1 otherwise.
+ */
+static int
+evaluate_program(cardano_uplc_arena_t* arena, const cardano_uplc_program_t* program, cardano_uplc_eval_result_t* result)
+{
+  const uint64_t                         protocol_major = 11U;
+  const cardano_uplc_budget_t            budget         = { INT64_MAX, INT64_MAX };
+  const cardano_uplc_builtin_semantics_t semantics      = cardano_uplc_builtin_semantics_for_language_and_protocol(CARDANO_UPLC_LANG_VERSION_V3, protocol_major);
+
+  return (cardano_uplc_int_evaluate_with_costs(arena, program, get_cost_model(semantics), semantics, protocol_major, budget, result) == CARDANO_SUCCESS) ? 0 : -1;
+}
+
+/**
+ * \brief Flat-decodes and evaluates a script.
+ *
+ * \param[in] arena The arena serving every allocation of the run.
+ * \param[in] bytes The raw flat bytes of the script.
+ * \param[in] size The number of bytes in \p bytes.
+ * \param[out] result The script outcome and spent budget.
+ *
+ * \return 0 when the host decoded and ran the script, -1 otherwise.
+ */
+static int
+evaluate_script(cardano_uplc_arena_t* arena, const byte_t* bytes, const size_t size, cardano_uplc_eval_result_t* result)
+{
+  const cardano_uplc_program_t* program = NULL;
+
+  if (decode_script(arena, bytes, size, &program) != 0)
   {
     return -1;
   }
 
-  const cardano_uplc_budget_t budget = { INT64_MAX, INT64_MAX };
-
-  if (cardano_uplc_evaluate(arena, program, CARDANO_UPLC_MACHINE_VERSION_V3, budget, result) != CARDANO_SUCCESS)
-  {
-    return -1;
-  }
-
-  return 0;
+  return evaluate_program(arena, program, result);
 }
 
 /**
@@ -142,85 +198,97 @@ set_result_name(const char* file_name, cardano_bench_result_t* out)
 }
 
 /**
- * \brief Checks that a script decodes and evaluates before it is benchmarked.
+ * \brief Runs one iteration and returns its duration.
  *
- * \param[in] arena The arena to run the check in; reset afterwards.
+ * The timed region includes the arena reset, which releases the bigints,
+ * buffers and plutus data the iteration created.
+ *
+ * \param[in] arena The arena serving the iteration; empty before and after.
+ * \param[in] eval_only Non-zero to decode before the timer starts. The program
+ *            is decoded anew for each iteration because the machine caches
+ *            values of \p arena in the nodes of the program.
  * \param[in] bytes The raw flat bytes of the script.
  * \param[in] size The number of bytes in \p bytes.
+ * \param[in] expected The budget the iteration must spend.
+ * \param[out] elapsed The duration in nanoseconds.
  *
- * \return 0 when the script is benchmarkable, -1 otherwise.
+ * \return 0 when the script succeeded and spent \p expected, -1 otherwise.
  */
 static int
-check_script_runs(cardano_uplc_arena_t* arena, const byte_t* bytes, const size_t size)
+run_iteration(
+  cardano_uplc_arena_t*       arena,
+  const int                   eval_only,
+  const byte_t*               bytes,
+  const size_t                size,
+  const cardano_uplc_budget_t expected,
+  uint64_t*                   elapsed)
 {
-  cardano_uplc_eval_result_t result = { 0 };
+  cardano_uplc_eval_result_t    result  = { 0 };
+  const cardano_uplc_program_t* program = NULL;
 
-  const int status = evaluate_script(arena, bytes, size, &result);
-
-  cardano_uplc_arena_reset(arena);
-
-  return status;
-}
-
-/**
- * \brief Runs the untimed warmup iterations of one script.
- *
- * \param[in] arena The arena serving the iterations; reset after each one.
- * \param[in] bytes The raw flat bytes of the script.
- * \param[in] size The number of bytes in \p bytes.
- */
-static void
-warm_up(cardano_uplc_arena_t* arena, const byte_t* bytes, const size_t size)
-{
-  for (int i = 0; i < WARMUP_ITERATIONS; ++i)
+  if ((eval_only != 0) && (decode_script(arena, bytes, size, &program) != 0))
   {
-    cardano_uplc_eval_result_t result = { 0 };
-
-    (void)evaluate_script(arena, bytes, size, &result);
-    cardano_uplc_arena_reset(arena);
+    return -1;
   }
+
+  const uint64_t start  = now_ns();
+  const int      status = (eval_only != 0)
+         ? evaluate_program(arena, program, &result)
+         : evaluate_script(arena, bytes, size, &result);
+  cardano_uplc_arena_reset(arena);
+  *elapsed = now_ns() - start;
+
+  return ((status == 0) && (result.status == CARDANO_UPLC_EVAL_SUCCESS) && (result.spent.cpu == expected.cpu) && (result.spent.mem == expected.mem)) ? 0 : -1;
 }
 
 /**
- * \brief Runs the measured iterations of one script.
+ * \brief Runs the warmup and the measured iterations of one script.
  *
  * Iterates until at least \ref MIN_ITERATIONS samples have been taken and
- * \ref TIME_BUDGET_NS nanoseconds have elapsed, capped at
- * \ref MAX_ITERATIONS. Each sample times one full decode + evaluate; the
- * arena reset between iterations is left outside the timed region.
+ * \ref time_budget_ns nanoseconds of timed work have elapsed, capped at
+ * \ref MAX_ITERATIONS.
  *
  * \param[in] arena The arena serving the iterations.
+ * \param[in] eval_only See \ref run_iteration.
  * \param[in] bytes The raw flat bytes of the script.
  * \param[in] size The number of bytes in \p bytes.
+ * \param[in] expected The budget every iteration must spend.
  * \param[out] samples Receives one duration per iteration; must hold
  *             \ref MAX_ITERATIONS entries.
  *
- * \return The number of samples taken.
+ * \return The number of samples taken, or 0 when an iteration failed.
  */
 static size_t
-measure(cardano_uplc_arena_t* arena, const byte_t* bytes, const size_t size, uint64_t* samples)
+measure(
+  cardano_uplc_arena_t*       arena,
+  const int                   eval_only,
+  const byte_t*               bytes,
+  const size_t                size,
+  const cardano_uplc_budget_t expected,
+  uint64_t*                   samples)
 {
   size_t   count         = 0U;
   uint64_t total_elapsed = 0U;
+  uint64_t elapsed       = 0U;
 
-  while ((count < MIN_ITERATIONS) || (total_elapsed < TIME_BUDGET_NS))
+  for (int i = 0; i < WARMUP_ITERATIONS; ++i)
   {
-    cardano_uplc_eval_result_t result = { 0 };
+    if (run_iteration(arena, eval_only, bytes, size, expected, &elapsed) != 0)
+    {
+      return 0U;
+    }
+  }
 
-    const uint64_t start = now_ns();
-    (void)evaluate_script(arena, bytes, size, &result);
-    const uint64_t elapsed = now_ns() - start;
-
-    cardano_uplc_arena_reset(arena);
+  while (((count < MIN_ITERATIONS) || (total_elapsed < time_budget_ns)) && (count < MAX_ITERATIONS))
+  {
+    if (run_iteration(arena, eval_only, bytes, size, expected, &elapsed) != 0)
+    {
+      return 0U;
+    }
 
     samples[count] = elapsed;
     ++count;
     total_elapsed += elapsed;
-
-    if (count >= MAX_ITERATIONS)
-    {
-      break;
-    }
   }
 
   return count;
@@ -272,8 +340,14 @@ status_to_string(const cardano_uplc_eval_status_t status)
 
 /* DEFINITIONS ***************************************************************/
 
+void
+cardano_bench_set_time_budget_ms(const uint64_t milliseconds)
+{
+  time_budget_ns = milliseconds * 1000000ULL;
+}
+
 int
-cardano_bench_run_file(const char* dir, const char* file_name, cardano_bench_result_t* out)
+cardano_bench_run_file(const char* dir, const char* file_name, const int eval_only, cardano_bench_result_t* out)
 {
   char path[1024];
   snprintf(path, sizeof(path), "%s/%s", dir, file_name);
@@ -289,43 +363,50 @@ cardano_bench_run_file(const char* dir, const char* file_name, cardano_bench_res
   memset(out, 0, sizeof(*out));
   set_result_name(file_name, out);
 
-  cardano_uplc_arena_t* arena = NULL;
+  cardano_uplc_arena_t* arena       = NULL;
+  uint64_t*             samples     = (uint64_t*)malloc(MAX_ITERATIONS * sizeof(uint64_t));
+  int                   host_status = -1;
 
-  if (cardano_uplc_arena_new(0U, &arena) != CARDANO_SUCCESS)
+  if ((samples != NULL) && (cardano_uplc_arena_new(0U, &arena) == CARDANO_SUCCESS))
   {
-    free(bytes);
-    return -1;
+    cardano_uplc_eval_result_t reference = { 0 };
+
+    host_status = 0;
+
+    if (evaluate_script(arena, bytes, size, &reference) != 0)
+    {
+      fprintf(stderr, "EVAL_FAIL: %s: decode or host error\n", out->name);
+    }
+    else if (reference.status != CARDANO_UPLC_EVAL_SUCCESS)
+    {
+      fprintf(stderr, "EVAL_FAIL: %s: %s\n", out->name, status_to_string(reference.status));
+    }
+    else
+    {
+      const cardano_uplc_budget_t expected = reference.spent;
+
+      fprintf(stderr, "RESULT %s cpu=%lld mem=%lld\n", out->name, (long long)expected.cpu, (long long)expected.mem);
+
+      cardano_uplc_arena_reset(arena);
+
+      const size_t count = measure(arena, eval_only, bytes, size, expected, samples);
+
+      if (count == 0U)
+      {
+        fprintf(stderr, "EVAL_FAIL: %s: an iteration failed or spent another budget\n", out->name);
+      }
+      else
+      {
+        fill_result(samples, count, out);
+      }
+    }
   }
-
-  if (check_script_runs(arena, bytes, size) != 0)
-  {
-    fprintf(stderr, "  %s: decode/eval host error\n", file_name);
-    cardano_uplc_arena_free(&arena);
-    free(bytes);
-
-    return 0;
-  }
-
-  warm_up(arena, bytes, size);
-
-  uint64_t* samples = (uint64_t*)malloc(MAX_ITERATIONS * sizeof(uint64_t));
-
-  if (samples == NULL)
-  {
-    cardano_uplc_arena_free(&arena);
-    free(bytes);
-    return -1;
-  }
-
-  const size_t count = measure(arena, bytes, size, samples);
-
-  fill_result(samples, count, out);
 
   free(samples);
   cardano_uplc_arena_free(&arena);
   free(bytes);
 
-  return 0;
+  return host_status;
 }
 
 int

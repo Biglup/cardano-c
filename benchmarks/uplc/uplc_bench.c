@@ -49,6 +49,7 @@ typedef struct bench_options_t
     const char* data_dir;
     const char* out_path;
     int         verify;
+    int         eval_only;
     int         quiet;
 } bench_options_t;
 
@@ -74,6 +75,10 @@ parse_options(const int argc, char** argv, bench_options_t* options)
     {
       options->verify = 1;
     }
+    else if (strcmp(argv[i], "--eval") == 0)
+    {
+      options->eval_only = 1;
+    }
     else if ((strcmp(argv[i], "--quiet") == 0) || (strcmp(argv[i], "-q") == 0))
     {
       options->quiet = 1;
@@ -81,6 +86,10 @@ parse_options(const int argc, char** argv, bench_options_t* options)
     else if ((strcmp(argv[i], "-o") == 0) && ((i + 1) < argc))
     {
       options->out_path = argv[++i];
+    }
+    else if ((strcmp(argv[i], "--time-ms") == 0) && ((i + 1) < argc))
+    {
+      cardano_bench_set_time_budget_ms(strtoull(argv[++i], NULL, 10));
     }
     else if ((strcmp(argv[i], "--format") == 0) && ((i + 1) < argc))
     {
@@ -141,7 +150,7 @@ run_bench_mode(const bench_options_t* options, char** files, const size_t file_c
 
   for (size_t i = 0U; i < file_count; ++i)
   {
-    if (cardano_bench_run_file(options->data_dir, files[i], &results[result_count]) == 0)
+    if (cardano_bench_run_file(options->data_dir, files[i], options->eval_only, &results[result_count]) == 0)
     {
       if (!options->quiet)
       {
@@ -196,7 +205,7 @@ main(const int argc, char** argv)
 
   if (parse_options(argc, argv, &options) != 0)
   {
-    fprintf(stderr, "Usage: %s [--verify] [--quiet] [--format json] [-o out.json] <flat-dir>\n", argv[0]);
+    fprintf(stderr, "Usage: %s [--verify] [--eval] [--time-ms n] [--quiet] [--format json] [-o out.json] <flat-dir>\n", argv[0]);
     return 1;
   }
 
