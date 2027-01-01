@@ -809,37 +809,40 @@ software_sign_data(
 
   sodium_memzero(passphrase, sizeof(passphrase));
 
-  if ((result == CARDANO_SUCCESS) && bip32)
+  if (result == CARDANO_SUCCESS)
   {
-    result = context->root_backed
-      ? cardano_bip32_private_key_from_bytes(cardano_buffer_get_data(decrypted_data), cardano_buffer_get_size(decrypted_data), &root_key)
-      : cardano_bip32_private_key_from_bip39_entropy(NULL, 0, cardano_buffer_get_data(decrypted_data), cardano_buffer_get_size(decrypted_data), &root_key);
-
-    if (result == CARDANO_SUCCESS)
+    if (bip32)
     {
-      const uint32_t indices[5] = {
-        cardano_bip32_harden((uint32_t)path->purpose),
-        cardano_bip32_harden((uint32_t)path->coin_type),
-        cardano_bip32_harden((uint32_t)path->account),
-        (uint32_t)path->role,
-        (uint32_t)path->index
-      };
+      result = context->root_backed
+        ? cardano_bip32_private_key_from_bytes(cardano_buffer_get_data(decrypted_data), cardano_buffer_get_size(decrypted_data), &root_key)
+        : cardano_bip32_private_key_from_bip39_entropy(NULL, 0, cardano_buffer_get_data(decrypted_data), cardano_buffer_get_size(decrypted_data), &root_key);
 
-      result = cardano_bip32_private_key_derive(root_key, indices, 5, &child_key);
+      if (result == CARDANO_SUCCESS)
+      {
+        const uint32_t indices[5] = {
+          cardano_bip32_harden((uint32_t)path->purpose),
+          cardano_bip32_harden((uint32_t)path->coin_type),
+          cardano_bip32_harden((uint32_t)path->account),
+          (uint32_t)path->role,
+          (uint32_t)path->index
+        };
+
+        result = cardano_bip32_private_key_derive(root_key, indices, 5, &child_key);
+      }
+
+      if (result == CARDANO_SUCCESS)
+      {
+        result = cardano_bip32_private_key_to_ed25519_key(child_key, &private_key);
+      }
     }
-
-    if (result == CARDANO_SUCCESS)
+    else if (cardano_buffer_get_size(decrypted_data) == 64U)
     {
-      result = cardano_bip32_private_key_to_ed25519_key(child_key, &private_key);
+      result = cardano_ed25519_private_key_from_extended_bytes(cardano_buffer_get_data(decrypted_data), cardano_buffer_get_size(decrypted_data), &private_key);
     }
-  }
-  else if ((result == CARDANO_SUCCESS) && (cardano_buffer_get_size(decrypted_data) == 64U))
-  {
-    result = cardano_ed25519_private_key_from_extended_bytes(cardano_buffer_get_data(decrypted_data), cardano_buffer_get_size(decrypted_data), &private_key);
-  }
-  else if (result == CARDANO_SUCCESS)
-  {
-    result = cardano_ed25519_private_key_from_normal_bytes(cardano_buffer_get_data(decrypted_data), cardano_buffer_get_size(decrypted_data), &private_key);
+    else
+    {
+      result = cardano_ed25519_private_key_from_normal_bytes(cardano_buffer_get_data(decrypted_data), cardano_buffer_get_size(decrypted_data), &private_key);
+    }
   }
 
   cardano_buffer_memzero(decrypted_data);
