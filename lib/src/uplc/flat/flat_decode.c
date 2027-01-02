@@ -192,7 +192,8 @@ static const decode_rules_t UNRESTRICTED_RULES = { true, false, CARDANO_UPLC_LAN
  *
  * The entries of the list, pair, apply and array tags are zero and never used.
  */
-static const cardano_uplc_type_t LEAF_TYPES[] = {
+// cppcheck-suppress misra-c2012-8.9; Reason: file-scope constant data grouped with the module
+static const cardano_uplc_type_t LEAF_TYPES[14] = {
   [FLAT_TYPE_TAG_INTEGER]       = { CARDANO_UPLC_TYPE_INTEGER, NULL, NULL },
   [FLAT_TYPE_TAG_BYTE_STRING]   = { CARDANO_UPLC_TYPE_BYTE_STRING, NULL, NULL },
   [FLAT_TYPE_TAG_STRING]        = { CARDANO_UPLC_TYPE_STRING, NULL, NULL },
@@ -344,9 +345,10 @@ read_small_integer(cardano_uplc_flat_reader_t* reader, int64_t* value)
 
     if ((group & 0x80U) == 0U)
     {
-      const int64_t half = (int64_t)(magnitude >> 1U);
+      const uint64_t shifted = magnitude >> 1U;
+      const int64_t  half    = (int64_t)shifted;
 
-      *value = ((magnitude & 1U) != 0U) ? (-half - 1) : half;
+      *value = ((magnitude & 1U) != 0U) ? ((-half) - 1) : half;
 
       return true;
     }
@@ -369,7 +371,8 @@ read_small_integer(cardano_uplc_flat_reader_t* reader, int64_t* value)
 static inline cardano_uplc_term_t*
 new_term(cardano_uplc_arena_t* arena, const cardano_uplc_term_kind_t kind, const size_t payload_size)
 {
-  cardano_uplc_term_t* term = (cardano_uplc_term_t*)cardano_uplc_int_arena_node(arena, offsetof(cardano_uplc_term_t, as) + payload_size);
+  const size_t         payload_offset = offsetof(cardano_uplc_term_t, as);
+  cardano_uplc_term_t* term           = (cardano_uplc_term_t*)cardano_uplc_int_arena_node(arena, payload_offset + payload_size);
 
   if (term != NULL)
   {
@@ -513,7 +516,7 @@ is_valid_utf8(const byte_t* data, const size_t size)
  * \return \c true when it does.
  */
 static bool
-is_leaf_tag(const uint8_t tag)
+is_leaf_tag(const type_tag_t tag)
 {
   return (tag <= FLAT_TYPE_TAG_VALUE) && (tag != FLAT_TYPE_TAG_LIST) && (tag != FLAT_TYPE_TAG_PAIR) && (tag != FLAT_TYPE_TAG_APPLY) && (tag != FLAT_TYPE_TAG_ARRAY);
 }
@@ -547,7 +550,7 @@ parse_type(
   const size_t                depth,
   const cardano_uplc_type_t** type)
 {
-  uint8_t tag = 0U;
+  type_tag_t tag = FLAT_TYPE_TAG_INTEGER;
 
   if (depth > FLAT_TYPE_MAX_DEPTH)
   {
@@ -559,7 +562,7 @@ parse_type(
     return CARDANO_ERROR_DECODING;
   }
 
-  tag    = tags[*index];
+  tag    = (type_tag_t)tags[*index];
   *index += 1U;
 
   if (tag == FLAT_TYPE_TAG_APPLY)
@@ -570,8 +573,8 @@ parse_type(
     }
 
     {
-      const uint8_t applied = tags[*index];
-      *index                += 1U;
+      const type_tag_t applied = (type_tag_t)tags[*index];
+      *index                   += 1U;
 
       if ((applied == FLAT_TYPE_TAG_LIST) || (applied == FLAT_TYPE_TAG_ARRAY))
       {
@@ -607,7 +610,7 @@ parse_type(
           return CARDANO_ERROR_DECODING;
         }
 
-        if (tags[*index] != FLAT_TYPE_TAG_PAIR)
+        if ((type_tag_t)tags[*index] != FLAT_TYPE_TAG_PAIR)
         {
           return CARDANO_ERROR_DECODING;
         }
@@ -658,7 +661,7 @@ parse_type(
     return CARDANO_ERROR_DECODING;
   }
 
-  *type = &LEAF_TYPES[tag];
+  *type = &LEAF_TYPES[(size_t)tag];
 
   return CARDANO_SUCCESS;
 }
@@ -1678,6 +1681,7 @@ read_term(
     const size_t         byte_pos  = offset >> 3U;
     const uint32_t       bit_pos   = (uint32_t)(offset & 7U);
     uint32_t             window    = 0U;
+    uint32_t             tag_bits  = 0U;
     cardano_error_t      result    = CARDANO_SUCCESS;
     bool                 is_closed = false;
 
@@ -1706,14 +1710,16 @@ read_term(
       /* The tag ends in the last byte. */
     }
 
-    window = (window << (8U + bit_pos));
-    offset += FLAT_TERM_TAG_BITS;
+    window   = (window << (8U + bit_pos));
+    tag_bits = window >> 28U;
+    offset   += FLAT_TERM_TAG_BITS;
 
-    switch ((term_tag_t)(window >> 28U))
+    switch ((term_tag_t)tag_bits)
     {
       case FLAT_TERM_TAG_VAR:
       {
-        size_t index = (size_t)((window >> 20U) & 0xFFU);
+        const uint32_t group = (window >> 20U) & 0xFFU;
+        size_t         index = (size_t)group;
 
         if ((index >= 0x80U) || ((size - byte_pos) <= 2U))
         {
@@ -1783,7 +1789,7 @@ read_term(
       case FLAT_TERM_TAG_LAMBDA:
       case FLAT_TERM_TAG_FORCE:
       {
-        const term_tag_t         tag  = (term_tag_t)(window >> 28U);
+        const term_tag_t         tag  = (term_tag_t)tag_bits;
         cardano_uplc_term_kind_t kind = CARDANO_UPLC_TERM_LAMBDA;
 
         if (tag != FLAT_TERM_TAG_LAMBDA)

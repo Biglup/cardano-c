@@ -39,7 +39,8 @@
 static cardano_uplc_value_t*
 alloc_value(cardano_uplc_arena_t* arena, const size_t payload_size)
 {
-  cardano_uplc_value_t* value = (cardano_uplc_value_t*)cardano_uplc_int_arena_node(arena, offsetof(cardano_uplc_value_t, as) + payload_size);
+  const size_t          payload_offset = offsetof(cardano_uplc_value_t, as);
+  cardano_uplc_value_t* value          = (cardano_uplc_value_t*)cardano_uplc_int_arena_node(arena, payload_offset + payload_size);
 
   if (value != NULL)
   {

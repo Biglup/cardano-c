@@ -159,8 +159,12 @@ typedef struct
 static CARDANO_UPLC_INT_NOINLINE cardano_uplc_frame_t*
 grow_stack(machine_t* machine, const cardano_uplc_frame_t* top, const size_t extra)
 {
-  const size_t used     = (size_t)(top - machine->stack_base);
-  size_t       capacity = (size_t)(machine->stack_end - machine->stack_base) * (size_t)2;
+  // cppcheck-suppress misra-c2012-18.4; Reason: distance between two frames of one array
+  const ptrdiff_t frames_in_use = top - machine->stack_base;
+  // cppcheck-suppress misra-c2012-18.4; Reason: distance between two frames of one array
+  const ptrdiff_t frames   = machine->stack_end - machine->stack_base;
+  const size_t    used     = (size_t)frames_in_use;
+  size_t          capacity = (size_t)frames * (size_t)2;
 
   if (capacity < (size_t)PRV_INITIAL_STACK_CAPACITY)
   {
@@ -207,7 +211,10 @@ grow_stack(machine_t* machine, const cardano_uplc_frame_t* top, const size_t ext
 static inline cardano_uplc_frame_t*
 reserve_frames(machine_t* machine, cardano_uplc_frame_t* top, const size_t extra)
 {
-  if (CARDANO_UPLC_INT_LIKELY(extra <= (size_t)(machine->stack_end - top)))
+  // cppcheck-suppress misra-c2012-18.4; Reason: distance between two frames of one array
+  const ptrdiff_t room = machine->stack_end - top;
+
+  if (CARDANO_UPLC_INT_LIKELY(extra <= (size_t)room))
   {
     return top;
   }
@@ -240,9 +247,10 @@ extend_builtin(
       const cardano_uplc_value_t* args[PRV_MAX_BUILTIN_ARITY];
   } partial_t;
 
-  const size_t old_count = builtin->as.builtin.arg_count;
-  const size_t count     = old_count + ((arg != NULL) ? (size_t)1 : (size_t)0);
-  partial_t*   partial   = (partial_t*)cardano_uplc_int_arena_node(arena, offsetof(partial_t, args) + (count * sizeof(partial->args[0])));
+  const size_t old_count   = builtin->as.builtin.arg_count;
+  const size_t args_offset = offsetof(partial_t, args);
+  const size_t count       = old_count + ((arg != NULL) ? (size_t)1 : (size_t)0);
+  partial_t*   partial     = (partial_t*)cardano_uplc_int_arena_node(arena, args_offset + (count * sizeof(partial->args[0])));
 
   if (partial == NULL)
   {
@@ -781,7 +789,8 @@ compute_simple(
       }
       else
       {
-        cardano_uplc_value_t* closure = (cardano_uplc_value_t*)cardano_uplc_int_arena_node(machine->arena, offsetof(cardano_uplc_value_t, as) + sizeof(closure->as.lambda));
+        const size_t          payload_offset = offsetof(cardano_uplc_value_t, as);
+        cardano_uplc_value_t* closure        = (cardano_uplc_value_t*)cardano_uplc_int_arena_node(machine->arena, payload_offset + sizeof(closure->as.lambda));
 
         if (closure == NULL)
         {
@@ -1195,7 +1204,8 @@ run_machine(
 
           case CARDANO_UPLC_FRAME_CASES:
           {
-            const cardano_uplc_term_t*         cases              = top->as.term;
+            const cardano_uplc_term_t* cases = top->as.term;
+            // cppcheck-suppress misra-c2012-9.3; Reason: both elements are initialized
             const cardano_uplc_value_t*        constant_fields[2] = { NULL, NULL };
             const cardano_uplc_value_t* const* fields             = constant_fields;
             size_t                             field_count        = (size_t)0;

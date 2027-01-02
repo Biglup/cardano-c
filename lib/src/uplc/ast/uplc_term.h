@@ -73,6 +73,7 @@ typedef struct cardano_uplc_term_t
             {
                 const cardano_uplc_constant_t* constant;
                 cardano_uplc_builtin_t         builtin;
+                // cppcheck-suppress misra-c2012-19.2; Reason: tagged union is the VM value and cost-shape representation
             } source;
             const struct cardano_uplc_value_t* value;
         } literal;

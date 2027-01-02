@@ -285,7 +285,8 @@ cardano_uplc_int_arena_alloc_slow(cardano_uplc_arena_t* arena, const size_t size
   if (current != NULL)
   {
     // cppcheck-suppress misra-c2012-18.4; Reason: pointer arithmetic over a contiguous arena buffer
-    const size_t offset = (size_t)(arena->cursor - current->payload);
+    const ptrdiff_t distance = arena->cursor - current->payload;
+    const size_t    offset   = (size_t)distance;
 
     compute_aligned_offset(current->payload, offset, effective_align, &aligned_offset);
 
@@ -381,7 +382,9 @@ cardano_uplc_arena_bytes_used(const cardano_uplc_arena_t* arena)
   }
 
   // cppcheck-suppress misra-c2012-18.4; Reason: pointer arithmetic over a contiguous arena buffer
-  return arena->retired_bytes + (size_t)(arena->cursor - arena->blocks->payload);
+  const ptrdiff_t used = arena->cursor - arena->blocks->payload;
+
+  return arena->retired_bytes + (size_t)used;
 }
 
 void

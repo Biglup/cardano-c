@@ -350,11 +350,13 @@ static const byte_t CARDANO_UPLC_BLS_SCALAR_PERIOD[CARDANO_UPLC_BLS_SCALAR_SIZE]
 /**
  * \brief The type of Data constants.
  */
+// cppcheck-suppress misra-c2012-8.9; Reason: file-scope constant data grouped with the module
 static const cardano_uplc_type_t DATA_TYPE = { CARDANO_UPLC_TYPE_DATA, NULL, NULL };
 
 /**
  * \brief The type of pairs of Data constants.
  */
+// cppcheck-suppress misra-c2012-8.9; Reason: file-scope constant data grouped with the module
 static const cardano_uplc_type_t DATA_PAIR_TYPE = { CARDANO_UPLC_TYPE_PAIR, &DATA_TYPE, &DATA_TYPE };
 
 /**
@@ -370,6 +372,7 @@ static const cardano_uplc_constant_t BOOL_CONSTANTS[2] = {
  *
  * Their size is filled in, so nothing ever writes to them.
  */
+// cppcheck-suppress misra-c2012-8.9; Reason: file-scope constant data grouped with the module
 static const cardano_uplc_value_t BOOL_VALUES[2] = {
   { .kind = CARDANO_UPLC_VALUE_CONSTANT, .ex_mem = 1, .as = { .constant = &BOOL_CONSTANTS[0] } },
   { .kind = CARDANO_UPLC_VALUE_CONSTANT, .ex_mem = 1, .as = { .constant = &BOOL_CONSTANTS[1] } }
@@ -394,7 +397,9 @@ alloc_boxed_constant(struct cardano_uplc_arena_t* arena, const cardano_uplc_type
       cardano_uplc_value_t    value;
   } boxed_t;
 
-  boxed_t* boxed = (boxed_t*)cardano_uplc_int_arena_node(arena, offsetof(boxed_t, value) + offsetof(cardano_uplc_value_t, as) + sizeof(boxed->value.as.constant));
+  const size_t value_offset   = offsetof(boxed_t, value);
+  const size_t payload_offset = offsetof(cardano_uplc_value_t, as);
+  boxed_t*     boxed          = (boxed_t*)cardano_uplc_int_arena_node(arena, value_offset + payload_offset + sizeof(boxed->value.as.constant));
 
   if (boxed == NULL)
   {
@@ -9029,6 +9034,7 @@ cardano_uplc_int_data_list_from_nodes(
       return CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
     }
 
+    // cppcheck-suppress misra-c2012-11.8; Reason: the array of pointers to const is itself writable
     constants = (cardano_uplc_constant_t*)((void*)&items[count]);
 
     for (size_t i = 0U; i < count; ++i)

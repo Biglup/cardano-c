@@ -107,6 +107,7 @@ cardano_uplc_int_arena_bump(cardano_uplc_arena_t* arena, const size_t size, cons
 {
   // cppcheck-suppress misra-c2012-11.4; Reason: integer-pointer conversion for arena alignment bookkeeping
   const uintptr_t start = (uintptr_t)arena->cursor;
+  // cppcheck-suppress misra-c2012-11.4; Reason: integer-pointer conversion for arena alignment bookkeeping
   const uintptr_t limit = (uintptr_t)arena->limit;
   const size_t    pad   = (size_t)((~start + 1U) & ((uintptr_t)align - 1U));
   const size_t    room  = (size_t)(limit - start);

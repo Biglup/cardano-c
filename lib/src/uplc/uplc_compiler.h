@@ -37,7 +37,7 @@
 #if defined(__GNUC__) || defined(__clang__)
 #define CARDANO_UPLC_INT_NOINLINE      __attribute__((noinline))
 #define CARDANO_UPLC_INT_ALWAYS_INLINE inline __attribute__((always_inline))
-#define CARDANO_UPLC_INT_LIKELY(x)     (__builtin_expect(!!(x), 1))
+#define CARDANO_UPLC_INT_LIKELY(x)     (__builtin_expect(!!(x), 1) != 0)
 #elif defined(_MSC_VER)
 #define CARDANO_UPLC_INT_NOINLINE      __declspec(noinline)
 #define CARDANO_UPLC_INT_ALWAYS_INLINE __forceinline

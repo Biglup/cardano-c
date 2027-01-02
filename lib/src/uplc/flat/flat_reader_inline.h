@@ -50,6 +50,7 @@ cardano_uplc_int_flat_bits(cardano_uplc_flat_reader_t* reader, const uint32_t co
 {
   const size_t   byte_pos = reader->byte_pos;
   const uint32_t end      = (uint32_t)reader->bit_pos + count;
+  const uint32_t advance  = end >> 3U;
   uint32_t       window   = 0U;
 
   if (byte_pos >= reader->size)
@@ -71,7 +72,7 @@ cardano_uplc_int_flat_bits(cardano_uplc_flat_reader_t* reader, const uint32_t co
 
   *value = (uint8_t)((window >> (16U - end)) & ((1U << count) - 1U));
 
-  reader->byte_pos = byte_pos + (size_t)(end >> 3U);
+  reader->byte_pos = byte_pos + (size_t)advance;
   reader->bit_pos  = (uint8_t)(end & 7U);
 
   return true;

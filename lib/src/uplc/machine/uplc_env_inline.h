@@ -49,8 +49,9 @@ static inline const cardano_uplc_env_t*
 cardano_uplc_int_env_push(cardano_uplc_arena_t* arena, const cardano_uplc_env_t* env, const cardano_uplc_value_t* value)
 {
   const bool          is_new_chunk = (env == NULL) || (env->count >= (size_t)CARDANO_UPLC_ENV_CHUNK_SLOTS);
+  const size_t        slots_offset = offsetof(cardano_uplc_env_t, slots);
   const size_t        kept         = is_new_chunk ? (size_t)0 : env->count;
-  cardano_uplc_env_t* result       = (cardano_uplc_env_t*)cardano_uplc_int_arena_node(arena, offsetof(cardano_uplc_env_t, slots) + ((kept + (size_t)1) * sizeof(result->slots[0])));
+  cardano_uplc_env_t* result       = (cardano_uplc_env_t*)cardano_uplc_int_arena_node(arena, slots_offset + ((kept + (size_t)1) * sizeof(result->slots[0])));
 
   if (result == NULL)
   {
