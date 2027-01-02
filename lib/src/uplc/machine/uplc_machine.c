@@ -19,6 +19,11 @@
  * limitations under the License.
  */
 
+/* The evaluator copies runs of at most eight pointers, which GCC would otherwise turn into calls to memmove. */
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC optimize("no-tree-loop-distribute-patterns")
+#endif
+
 /* INCLUDES ******************************************************************/
 
 #include "../../string_safe.h"
@@ -1076,6 +1081,13 @@ run_machine(
     {
       if (function == NULL)
       {
+        if (value == NULL)
+        {
+          *host_error = CARDANO_ERROR_POINTER_IS_NULL;
+
+          return PRV_STEP_SCRIPT_ERROR;
+        }
+
         --top;
 
         switch (top->kind)
