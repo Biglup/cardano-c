@@ -1392,6 +1392,39 @@ arg_ex_mem(const cardano_uplc_value_t* value, bool costs_strings_by_utf8_bytes)
   return cardano_uplc_value_ex_mem(value, costs_strings_by_utf8_bytes);
 }
 
+/**
+ * \brief Tells whether neither cost of a builtin depends on its argument sizes.
+ *
+ * \param[in] e The builtin cost entry.
+ *
+ * \return \c true when both the cpu and the mem cost are constant.
+ */
+static inline bool
+is_constant_entry(const cardano_uplc_builtin_cost_t* e)
+{
+  switch (e->arity)
+  {
+    case CARDANO_UPLC_BUILTIN_COST_ARITY_ONE:
+    {
+      return (e->cpu.one.kind == CARDANO_UPLC_ONE_ARG_CONSTANT) && (e->mem.one.kind == CARDANO_UPLC_ONE_ARG_CONSTANT);
+    }
+    case CARDANO_UPLC_BUILTIN_COST_ARITY_TWO:
+    {
+      return (e->cpu.two.kind == CARDANO_UPLC_TWO_ARG_CONSTANT) && (e->mem.two.kind == CARDANO_UPLC_TWO_ARG_CONSTANT);
+    }
+    case CARDANO_UPLC_BUILTIN_COST_ARITY_THREE:
+    {
+      return (e->cpu.three.kind == CARDANO_UPLC_THREE_ARG_CONSTANT) && (e->mem.three.kind == CARDANO_UPLC_THREE_ARG_CONSTANT);
+    }
+    case CARDANO_UPLC_BUILTIN_COST_ARITY_FOUR:
+    case CARDANO_UPLC_BUILTIN_COST_ARITY_SIX:
+    default:
+    {
+      return false;
+    }
+  }
+}
+
 /* DEFINITIONS ***************************************************************/
 
 cardano_uplc_budget_t
@@ -1414,140 +1447,185 @@ cardano_uplc_builtin_cost(
 
   e = &costs->entries[(size_t)func];
 
+  if (is_constant_entry(e))
+  {
+    return eval_entry(e, s);
+  }
+
   for (i = 0U; (i < arg_count) && (i < 6U); ++i)
   {
     const cardano_uplc_value_t* arg = (args != NULL) ? args[i] : NULL;
     s[i]                            = arg_ex_mem(arg, costs_strings_by_utf8_bytes);
   }
 
-  if (func == CARDANO_UPLC_BUILTIN_INTEGER_TO_BYTE_STRING)
+  /* Cast to int: -Wswitch-enum would want the builtins sized by ex-mem listed too. */
+  switch ((int)func)
   {
-    if (arg_count > 1U)
+    case (int)CARDANO_UPLC_BUILTIN_INTEGER_TO_BYTE_STRING:
     {
-      s[1] = cost_as_size(value_integer((args != NULL) ? args[1] : NULL, 0));
-    }
-  }
-  else if (func == CARDANO_UPLC_BUILTIN_REPLICATE_BYTE)
-  {
-    if (arg_count > 0U)
-    {
-      s[0] = cost_as_size(value_integer((args != NULL) ? args[0] : NULL, 0));
-    }
-  }
-  else if (func == CARDANO_UPLC_BUILTIN_WRITE_BITS)
-  {
-    if (arg_count > 1U)
-    {
-      s[1] = value_list_len((args != NULL) ? args[1] : NULL);
-    }
-  }
-  else if ((func == CARDANO_UPLC_BUILTIN_SHIFT_BYTE_STRING) || (func == CARDANO_UPLC_BUILTIN_ROTATE_BYTE_STRING))
-  {
-    if (arg_count > 1U)
-    {
-      s[1] = abs_i64(value_integer((args != NULL) ? args[1] : NULL, 0));
-    }
-  }
-  else if (func == CARDANO_UPLC_BUILTIN_DROP_LIST)
-  {
-    if (arg_count > 0U)
-    {
-      s[0] = value_abs_integer_saturating((args != NULL) ? args[0] : NULL);
-    }
+      if (arg_count > 1U)
+      {
+        s[1] = cost_as_size(value_integer((args != NULL) ? args[1] : NULL, 0));
+      }
 
-    if (arg_count > 1U)
-    {
-      s[1] = value_list_len((args != NULL) ? args[1] : NULL);
+      break;
     }
-  }
-  else if (func == CARDANO_UPLC_BUILTIN_LIST_TO_ARRAY)
-  {
-    if (arg_count > 0U)
+    case (int)CARDANO_UPLC_BUILTIN_REPLICATE_BYTE:
     {
-      s[0] = value_list_len((args != NULL) ? args[0] : NULL);
-    }
-  }
-  else if ((func == CARDANO_UPLC_BUILTIN_BLS12_381_G1_MULTI_SCALAR_MUL) || (func == CARDANO_UPLC_BUILTIN_BLS12_381_G2_MULTI_SCALAR_MUL) || (func == CARDANO_UPLC_BUILTIN_MULTI_INDEX_ARRAY))
-  {
-    if (arg_count > 0U)
-    {
-      s[0] = value_list_len((args != NULL) ? args[0] : NULL);
-    }
+      if (arg_count > 0U)
+      {
+        s[0] = cost_as_size(value_integer((args != NULL) ? args[0] : NULL, 0));
+      }
 
-    if (arg_count > 1U)
-    {
-      s[1] = value_list_len((args != NULL) ? args[1] : NULL);
+      break;
     }
-  }
-  else if (func == CARDANO_UPLC_BUILTIN_INSERT_COIN)
-  {
-    if (arg_count > 3U)
+    case (int)CARDANO_UPLC_BUILTIN_WRITE_BITS:
     {
-      s[0] = value_arg_max_depth((args != NULL) ? args[3] : NULL);
-    }
-  }
-  else if (func == CARDANO_UPLC_BUILTIN_LOOKUP_COIN)
-  {
-    if (arg_count > 2U)
-    {
-      s[2] = value_arg_max_depth((args != NULL) ? args[2] : NULL);
-    }
-  }
-  else if ((func == CARDANO_UPLC_BUILTIN_UNION_VALUE) || (func == CARDANO_UPLC_BUILTIN_VALUE_CONTAINS))
-  {
-    if (arg_count > 0U)
-    {
-      s[0] = value_arg_token_count((args != NULL) ? args[0] : NULL);
-    }
+      if (arg_count > 1U)
+      {
+        s[1] = value_list_len((args != NULL) ? args[1] : NULL);
+      }
 
-    if (arg_count > 1U)
-    {
-      s[1] = value_arg_token_count((args != NULL) ? args[1] : NULL);
+      break;
     }
-  }
-  else if (func == CARDANO_UPLC_BUILTIN_VALUE_DATA)
-  {
-    if (arg_count > 0U)
+    case (int)CARDANO_UPLC_BUILTIN_SHIFT_BYTE_STRING:
+    case (int)CARDANO_UPLC_BUILTIN_ROTATE_BYTE_STRING:
     {
-      s[0] = value_arg_token_count((args != NULL) ? args[0] : NULL);
-    }
-  }
-  else if (func == CARDANO_UPLC_BUILTIN_UN_VALUE_DATA)
-  {
-    if (arg_count > 0U)
-    {
-      s[0] = value_arg_data_node_count((args != NULL) ? args[0] : NULL);
-    }
-  }
-  else if (func == CARDANO_UPLC_BUILTIN_SCALE_VALUE)
-  {
-    if (arg_count > 1U)
-    {
-      s[1] = value_arg_token_count((args != NULL) ? args[1] : NULL);
-    }
-  }
-  else if (func == CARDANO_UPLC_BUILTIN_POLICIES)
-  {
-    if (arg_count > 0U)
-    {
-      s[0] = value_arg_policy_count((args != NULL) ? args[0] : NULL);
-    }
-  }
-  else if ((func == CARDANO_UPLC_BUILTIN_KEEP_POLICIES) || (func == CARDANO_UPLC_BUILTIN_DROP_POLICIES))
-  {
-    if (arg_count > 0U)
-    {
-      s[0] = value_list_len((args != NULL) ? args[0] : NULL);
-    }
+      if (arg_count > 1U)
+      {
+        s[1] = abs_i64(value_integer((args != NULL) ? args[1] : NULL, 0));
+      }
 
-    if (arg_count > 1U)
-    {
-      s[1] = value_arg_outer_depth((args != NULL) ? args[1] : NULL);
+      break;
     }
-  }
-  else
-  {
-    /* No literal-derived size; all sizes are ex-mem. */
+    case (int)CARDANO_UPLC_BUILTIN_DROP_LIST:
+    {
+      if (arg_count > 0U)
+      {
+        s[0] = value_abs_integer_saturating((args != NULL) ? args[0] : NULL);
+      }
+
+      if (arg_count > 1U)
+      {
+        s[1] = value_list_len((args != NULL) ? args[1] : NULL);
+      }
+
+      break;
+    }
+    case (int)CARDANO_UPLC_BUILTIN_LIST_TO_ARRAY:
+    {
+      if (arg_count > 0U)
+      {
+        s[0] = value_list_len((args != NULL) ? args[0] : NULL);
+      }
+
+      break;
+    }
+    case (int)CARDANO_UPLC_BUILTIN_BLS12_381_G1_MULTI_SCALAR_MUL:
+    case (int)CARDANO_UPLC_BUILTIN_BLS12_381_G2_MULTI_SCALAR_MUL:
+    case (int)CARDANO_UPLC_BUILTIN_MULTI_INDEX_ARRAY:
+    {
+      if (arg_count > 0U)
+      {
+        s[0] = value_list_len((args != NULL) ? args[0] : NULL);
+      }
+
+      if (arg_count > 1U)
+      {
+        s[1] = value_list_len((args != NULL) ? args[1] : NULL);
+      }
+
+      break;
+    }
+    case (int)CARDANO_UPLC_BUILTIN_INSERT_COIN:
+    {
+      if (arg_count > 3U)
+      {
+        s[0] = value_arg_max_depth((args != NULL) ? args[3] : NULL);
+      }
+
+      break;
+    }
+    case (int)CARDANO_UPLC_BUILTIN_LOOKUP_COIN:
+    {
+      if (arg_count > 2U)
+      {
+        s[2] = value_arg_max_depth((args != NULL) ? args[2] : NULL);
+      }
+
+      break;
+    }
+    case (int)CARDANO_UPLC_BUILTIN_UNION_VALUE:
+    case (int)CARDANO_UPLC_BUILTIN_VALUE_CONTAINS:
+    {
+      if (arg_count > 0U)
+      {
+        s[0] = value_arg_token_count((args != NULL) ? args[0] : NULL);
+      }
+
+      if (arg_count > 1U)
+      {
+        s[1] = value_arg_token_count((args != NULL) ? args[1] : NULL);
+      }
+
+      break;
+    }
+    case (int)CARDANO_UPLC_BUILTIN_VALUE_DATA:
+    {
+      if (arg_count > 0U)
+      {
+        s[0] = value_arg_token_count((args != NULL) ? args[0] : NULL);
+      }
+
+      break;
+    }
+    case (int)CARDANO_UPLC_BUILTIN_UN_VALUE_DATA:
+    {
+      if (arg_count > 0U)
+      {
+        s[0] = value_arg_data_node_count((args != NULL) ? args[0] : NULL);
+      }
+
+      break;
+    }
+    case (int)CARDANO_UPLC_BUILTIN_SCALE_VALUE:
+    {
+      if (arg_count > 1U)
+      {
+        s[1] = value_arg_token_count((args != NULL) ? args[1] : NULL);
+      }
+
+      break;
+    }
+    case (int)CARDANO_UPLC_BUILTIN_POLICIES:
+    {
+      if (arg_count > 0U)
+      {
+        s[0] = value_arg_policy_count((args != NULL) ? args[0] : NULL);
+      }
+
+      break;
+    }
+    case (int)CARDANO_UPLC_BUILTIN_KEEP_POLICIES:
+    case (int)CARDANO_UPLC_BUILTIN_DROP_POLICIES:
+    {
+      if (arg_count > 0U)
+      {
+        s[0] = value_list_len((args != NULL) ? args[0] : NULL);
+      }
+
+      if (arg_count > 1U)
+      {
+        s[1] = value_arg_outer_depth((args != NULL) ? args[1] : NULL);
+      }
+
+      break;
+    }
+    default:
+    {
+      /* No literal-derived size; all sizes are ex-mem. */
+      break;
+    }
   }
 
   result = eval_entry(e, s);

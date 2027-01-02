@@ -25,6 +25,8 @@
 #include <cardano/common/bigint.h>
 #include <cardano/object.h>
 
+#include "./bigint_internal.h"
+
 #include "../allocators.h"
 #include "../string_safe.h"
 
@@ -238,7 +240,11 @@ cardano_bigint_from_int(int64_t value, cardano_bigint_t** bigint)
     return CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
   }
 
-  mpz_init((*bigint)->mpz);
+  /* A new bigint is already zero. */
+  if (value == 0)
+  {
+    return CARDANO_SUCCESS;
+  }
 
   int      order     = cardano_is_little_endian() ? -1 : 1;
   uint64_t abs_value = (value < 0) ? ((uint64_t)(-(value + 1)) + 1U) : (uint64_t)value;
@@ -984,4 +990,33 @@ cardano_bigint_deep_clone(const cardano_bigint_t* source, cardano_bigint_t** clo
   }
 
   return cardano_bigint_clone(source, clone);
+}
+
+void
+cardano_int_bigint_divide(
+  const cardano_bigint_t* dividend,
+  const cardano_bigint_t* divisor,
+  const bool              is_floor,
+  const bool              want_quotient,
+  cardano_bigint_t*       result)
+{
+  if (is_floor)
+  {
+    if (want_quotient)
+    {
+      mpz_fdiv_q(result->mpz, dividend->mpz, divisor->mpz);
+    }
+    else
+    {
+      mpz_fdiv_r(result->mpz, dividend->mpz, divisor->mpz);
+    }
+  }
+  else if (want_quotient)
+  {
+    mpz_tdiv_q(result->mpz, dividend->mpz, divisor->mpz);
+  }
+  else
+  {
+    mpz_tdiv_r(result->mpz, dividend->mpz, divisor->mpz);
+  }
 }

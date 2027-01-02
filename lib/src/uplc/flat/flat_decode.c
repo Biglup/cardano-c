@@ -22,7 +22,9 @@
 /* INCLUDES ******************************************************************/
 
 #include "flat_decode.h"
+#include "flat_reader_inline.h"
 
+#include "../arena/uplc_arena_inline.h"
 #include "../ast/uplc_int.h"
 #include "../ast/uplc_lang_version.h"
 #include "../builtins/builtins.h"
@@ -30,6 +32,8 @@
 #include "../data/uplc_data.h"
 
 #include <cardano/cbor/cbor_reader.h>
+
+#include <src/string_safe.h>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -46,34 +50,23 @@
  * at 12, while the flat tags place \c apply at 7, \c data at 8, the BLS tags at
  * 9..11, \c array at 12 and \c value at 13.
  */
-// cppcheck-suppress misra-c2012-8.9; Reason: file-scope constant data grouped with the module
-static const uint8_t FLAT_TYPE_TAG_INTEGER = 0U;
-// cppcheck-suppress misra-c2012-8.9; Reason: file-scope constant data grouped with the module
-static const uint8_t FLAT_TYPE_TAG_BYTE_STRING = 1U;
-// cppcheck-suppress misra-c2012-8.9; Reason: file-scope constant data grouped with the module
-static const uint8_t FLAT_TYPE_TAG_STRING = 2U;
-// cppcheck-suppress misra-c2012-8.9; Reason: file-scope constant data grouped with the module
-static const uint8_t FLAT_TYPE_TAG_UNIT = 3U;
-// cppcheck-suppress misra-c2012-8.9; Reason: file-scope constant data grouped with the module
-static const uint8_t FLAT_TYPE_TAG_BOOL = 4U;
-// cppcheck-suppress misra-c2012-8.9; Reason: file-scope constant data grouped with the module
-static const uint8_t FLAT_TYPE_TAG_LIST = 5U;
-// cppcheck-suppress misra-c2012-8.9; Reason: file-scope constant data grouped with the module
-static const uint8_t FLAT_TYPE_TAG_PAIR = 6U;
-// cppcheck-suppress misra-c2012-8.9; Reason: file-scope constant data grouped with the module
-static const uint8_t FLAT_TYPE_TAG_APPLY = 7U;
-// cppcheck-suppress misra-c2012-8.9; Reason: file-scope constant data grouped with the module
-static const uint8_t FLAT_TYPE_TAG_DATA = 8U;
-// cppcheck-suppress misra-c2012-8.9; Reason: file-scope constant data grouped with the module
-static const uint8_t FLAT_TYPE_TAG_BLS_G1 = 9U;
-// cppcheck-suppress misra-c2012-8.9; Reason: file-scope constant data grouped with the module
-static const uint8_t FLAT_TYPE_TAG_BLS_G2 = 10U;
-// cppcheck-suppress misra-c2012-8.9; Reason: file-scope constant data grouped with the module
-static const uint8_t FLAT_TYPE_TAG_BLS_ML_RESULT = 11U;
-// cppcheck-suppress misra-c2012-8.9; Reason: file-scope constant data grouped with the module
-static const uint8_t FLAT_TYPE_TAG_ARRAY = 12U;
-// cppcheck-suppress misra-c2012-8.9; Reason: file-scope constant data grouped with the module
-static const uint8_t FLAT_TYPE_TAG_VALUE = 13U;
+typedef enum
+{
+  FLAT_TYPE_TAG_INTEGER       = 0,
+  FLAT_TYPE_TAG_BYTE_STRING   = 1,
+  FLAT_TYPE_TAG_STRING        = 2,
+  FLAT_TYPE_TAG_UNIT          = 3,
+  FLAT_TYPE_TAG_BOOL          = 4,
+  FLAT_TYPE_TAG_LIST          = 5,
+  FLAT_TYPE_TAG_PAIR          = 6,
+  FLAT_TYPE_TAG_APPLY         = 7,
+  FLAT_TYPE_TAG_DATA          = 8,
+  FLAT_TYPE_TAG_BLS_G1        = 9,
+  FLAT_TYPE_TAG_BLS_G2        = 10,
+  FLAT_TYPE_TAG_BLS_ML_RESULT = 11,
+  FLAT_TYPE_TAG_ARRAY         = 12,
+  FLAT_TYPE_TAG_VALUE         = 13
+} type_tag_t;
 
 /**
  * \brief Number of bits in a single const-type tag.
@@ -87,26 +80,19 @@ static const uint8_t FLAT_TYPE_TAG_BITS = 4U;
  * These are the 4-bit tags read for each term form, fixed by the protocol. They
  * mirror \ref cardano_uplc_term_kind_t one for one.
  */
-// cppcheck-suppress misra-c2012-8.9; Reason: file-scope constant data grouped with the module
-static const uint8_t FLAT_TERM_TAG_VAR = 0U;
-// cppcheck-suppress misra-c2012-8.9; Reason: file-scope constant data grouped with the module
-static const uint8_t FLAT_TERM_TAG_DELAY = 1U;
-// cppcheck-suppress misra-c2012-8.9; Reason: file-scope constant data grouped with the module
-static const uint8_t FLAT_TERM_TAG_LAMBDA = 2U;
-// cppcheck-suppress misra-c2012-8.9; Reason: file-scope constant data grouped with the module
-static const uint8_t FLAT_TERM_TAG_APPLY = 3U;
-// cppcheck-suppress misra-c2012-8.9; Reason: file-scope constant data grouped with the module
-static const uint8_t FLAT_TERM_TAG_CONSTANT = 4U;
-// cppcheck-suppress misra-c2012-8.9; Reason: file-scope constant data grouped with the module
-static const uint8_t FLAT_TERM_TAG_FORCE = 5U;
-// cppcheck-suppress misra-c2012-8.9; Reason: file-scope constant data grouped with the module
-static const uint8_t FLAT_TERM_TAG_ERROR = 6U;
-// cppcheck-suppress misra-c2012-8.9; Reason: file-scope constant data grouped with the module
-static const uint8_t FLAT_TERM_TAG_BUILTIN = 7U;
-// cppcheck-suppress misra-c2012-8.9; Reason: file-scope constant data grouped with the module
-static const uint8_t FLAT_TERM_TAG_CONSTR = 8U;
-// cppcheck-suppress misra-c2012-8.9; Reason: file-scope constant data grouped with the module
-static const uint8_t FLAT_TERM_TAG_CASE = 9U;
+typedef enum
+{
+  FLAT_TERM_TAG_VAR      = 0,
+  FLAT_TERM_TAG_DELAY    = 1,
+  FLAT_TERM_TAG_LAMBDA   = 2,
+  FLAT_TERM_TAG_APPLY    = 3,
+  FLAT_TERM_TAG_CONSTANT = 4,
+  FLAT_TERM_TAG_FORCE    = 5,
+  FLAT_TERM_TAG_ERROR    = 6,
+  FLAT_TERM_TAG_BUILTIN  = 7,
+  FLAT_TERM_TAG_CONSTR   = 8,
+  FLAT_TERM_TAG_CASE     = 9
+} term_tag_t;
 
 /**
  * \brief Number of bits in a single term tag.
@@ -200,6 +186,201 @@ typedef struct
 static const decode_rules_t UNRESTRICTED_RULES = { true, false, CARDANO_UPLC_LANG_VERSION_V1, 0U };
 
 /* STATIC FUNCTIONS **********************************************************/
+
+/**
+ * \brief The types without type arguments, indexed by their flat tag.
+ *
+ * The entries of the list, pair, apply and array tags are zero and never used.
+ */
+// cppcheck-suppress misra-c2012-8.9; Reason: file-scope constant data grouped with the module
+static const cardano_uplc_type_t LEAF_TYPES[14] = {
+  [FLAT_TYPE_TAG_INTEGER]       = { CARDANO_UPLC_TYPE_INTEGER, NULL, NULL },
+  [FLAT_TYPE_TAG_BYTE_STRING]   = { CARDANO_UPLC_TYPE_BYTE_STRING, NULL, NULL },
+  [FLAT_TYPE_TAG_STRING]        = { CARDANO_UPLC_TYPE_STRING, NULL, NULL },
+  [FLAT_TYPE_TAG_UNIT]          = { CARDANO_UPLC_TYPE_UNIT, NULL, NULL },
+  [FLAT_TYPE_TAG_BOOL]          = { CARDANO_UPLC_TYPE_BOOL, NULL, NULL },
+  [FLAT_TYPE_TAG_DATA]          = { CARDANO_UPLC_TYPE_DATA, NULL, NULL },
+  [FLAT_TYPE_TAG_BLS_G1]        = { CARDANO_UPLC_TYPE_BLS_G1, NULL, NULL },
+  [FLAT_TYPE_TAG_BLS_G2]        = { CARDANO_UPLC_TYPE_BLS_G2, NULL, NULL },
+  [FLAT_TYPE_TAG_BLS_ML_RESULT] = { CARDANO_UPLC_TYPE_BLS_ML_RESULT, NULL, NULL },
+  [FLAT_TYPE_TAG_VALUE]         = { CARDANO_UPLC_TYPE_VALUE, NULL, NULL }
+};
+
+/**
+ * \brief Reads up to eight bits.
+ *
+ * \param[in,out] reader The reader.
+ * \param[in] count The number of bits, from 1 to 8.
+ * \param[out] value On success, the bits.
+ *
+ * \return \ref CARDANO_SUCCESS, or \ref CARDANO_ERROR_DECODING when the stream is
+ *         exhausted.
+ */
+static inline cardano_error_t
+read_bits(cardano_uplc_flat_reader_t* reader, const uint8_t count, uint8_t* value)
+{
+  return cardano_uplc_int_flat_bits(reader, (uint32_t)count, value) ? CARDANO_SUCCESS : CARDANO_ERROR_DECODING;
+}
+
+/**
+ * \brief Reads a byte string without copying it when it is a single block.
+ *
+ * \param[in] arena The arena that serves the joined bytes of several blocks.
+ * \param[in,out] reader The reader.
+ * \param[out] data On success, the bytes, which may point into the input. NULL when
+ *             there are none.
+ * \param[out] size On success, the number of bytes.
+ *
+ * \return \ref CARDANO_SUCCESS on success, or an error code.
+ */
+static cardano_error_t
+read_blocks(
+  cardano_uplc_arena_t*       arena,
+  cardano_uplc_flat_reader_t* reader,
+  const byte_t**              data,
+  size_t*                     size)
+{
+  cardano_error_t result = cardano_uplc_flat_reader_filler(reader);
+  size_t          start  = 0U;
+  size_t          end    = 0U;
+  size_t          total  = 0U;
+  size_t          blocks = 0U;
+  size_t          length = 0U;
+
+  if (result != CARDANO_SUCCESS)
+  {
+    return result;
+  }
+
+  start = reader->byte_pos;
+  end   = start;
+
+  /* Find the end and the size first, so that the bytes are copied at most once. */
+  do
+  {
+    if (end >= reader->size)
+    {
+      return CARDANO_ERROR_DECODING;
+    }
+
+    length = (size_t)reader->buffer[end];
+    end    += 1U;
+
+    if (length > (reader->size - end))
+    {
+      return CARDANO_ERROR_DECODING;
+    }
+
+    if (length > 0U)
+    {
+      end    += length;
+      total  += length;
+      blocks += 1U;
+    }
+  }
+  while (length > 0U);
+
+  reader->byte_pos = end;
+  *size            = total;
+
+  if (blocks == 0U)
+  {
+    *data = NULL;
+  }
+  else if (blocks == 1U)
+  {
+    *data = &reader->buffer[start + 1U];
+  }
+  else
+  {
+    byte_t* joined = (byte_t*)cardano_uplc_arena_alloc(arena, total, 1U);
+    size_t  filled = 0U;
+    size_t  from   = start;
+
+    if (joined == NULL)
+    {
+      return CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
+    }
+
+    while (filled < total)
+    {
+      length = (size_t)reader->buffer[from];
+
+      cardano_safe_memcpy(&joined[filled], total - filled, &reader->buffer[from + 1U], length);
+
+      filled += length;
+      from   += length + 1U;
+    }
+
+    *data = joined;
+  }
+
+  return CARDANO_SUCCESS;
+}
+
+/**
+ * \brief Reads an integer of at most nine groups without a bigint.
+ *
+ * \param[in,out] reader The reader. It does not move when the integer is not read.
+ * \param[out] value On success, the integer.
+ *
+ * \return \c false when the integer is longer or the stream ends.
+ */
+static bool
+read_small_integer(cardano_uplc_flat_reader_t* reader, int64_t* value)
+{
+  const cardano_uplc_flat_reader_t start     = *reader;
+  uint64_t                         magnitude = 0U;
+
+  for (uint32_t shift = 0U; shift < 63U; shift += 7U)
+  {
+    uint8_t group = 0U;
+
+    if (!cardano_uplc_int_flat_bits(reader, 8U, &group))
+    {
+      break;
+    }
+
+    magnitude |= ((uint64_t)group & 0x7FU) << shift;
+
+    if ((group & 0x80U) == 0U)
+    {
+      const uint64_t shifted = magnitude >> 1U;
+      const int64_t  half    = (int64_t)shifted;
+
+      *value = ((magnitude & 1U) != 0U) ? ((-half) - 1) : half;
+
+      return true;
+    }
+  }
+
+  *reader = start;
+
+  return false;
+}
+
+/**
+ * \brief Allocates a term with room for the union arm it uses.
+ *
+ * \param[in] arena The arena to allocate from.
+ * \param[in] kind The term kind.
+ * \param[in] payload_size The size of the union arm.
+ *
+ * \return The term, or NULL when the arena cannot serve it.
+ */
+static inline cardano_uplc_term_t*
+new_term(cardano_uplc_arena_t* arena, const cardano_uplc_term_kind_t kind, const size_t payload_size)
+{
+  const size_t         payload_offset = offsetof(cardano_uplc_term_t, as);
+  cardano_uplc_term_t* term           = (cardano_uplc_term_t*)cardano_uplc_int_arena_node(arena, payload_offset + payload_size);
+
+  if (term != NULL)
+  {
+    term->kind = kind;
+  }
+
+  return term;
+}
 
 /**
  * \brief Validates that a byte range is well-formed UTF-8.
@@ -328,69 +509,16 @@ is_valid_utf8(const byte_t* data, const size_t size)
 }
 
 /**
- * \brief Maps a leaf flat type tag to its \ref cardano_uplc_type_kind_t.
- *
- * Handles only the tags that name a non-application type. The list, array and
- * pair applications are handled by the recursive type parser, and the apply tag
- * never reaches this function.
+ * \brief Tells whether a type tag stands for a type without type arguments.
  *
  * \param[in] tag The flat type tag.
- * \param[out] kind On success, the corresponding descriptor kind.
  *
- * \return \ref CARDANO_SUCCESS on a known leaf tag, or \ref CARDANO_ERROR_DECODING
- *         for an unknown or non-leaf tag.
+ * \return \c true when it does.
  */
-static cardano_error_t
-leaf_kind(const uint8_t tag, cardano_uplc_type_kind_t* kind)
+static bool
+is_leaf_tag(const type_tag_t tag)
 {
-  cardano_error_t result = CARDANO_SUCCESS;
-
-  if (tag == FLAT_TYPE_TAG_INTEGER)
-  {
-    *kind = CARDANO_UPLC_TYPE_INTEGER;
-  }
-  else if (tag == FLAT_TYPE_TAG_BYTE_STRING)
-  {
-    *kind = CARDANO_UPLC_TYPE_BYTE_STRING;
-  }
-  else if (tag == FLAT_TYPE_TAG_STRING)
-  {
-    *kind = CARDANO_UPLC_TYPE_STRING;
-  }
-  else if (tag == FLAT_TYPE_TAG_UNIT)
-  {
-    *kind = CARDANO_UPLC_TYPE_UNIT;
-  }
-  else if (tag == FLAT_TYPE_TAG_BOOL)
-  {
-    *kind = CARDANO_UPLC_TYPE_BOOL;
-  }
-  else if (tag == FLAT_TYPE_TAG_DATA)
-  {
-    *kind = CARDANO_UPLC_TYPE_DATA;
-  }
-  else if (tag == FLAT_TYPE_TAG_BLS_G1)
-  {
-    *kind = CARDANO_UPLC_TYPE_BLS_G1;
-  }
-  else if (tag == FLAT_TYPE_TAG_BLS_G2)
-  {
-    *kind = CARDANO_UPLC_TYPE_BLS_G2;
-  }
-  else if (tag == FLAT_TYPE_TAG_BLS_ML_RESULT)
-  {
-    *kind = CARDANO_UPLC_TYPE_BLS_ML_RESULT;
-  }
-  else if (tag == FLAT_TYPE_TAG_VALUE)
-  {
-    *kind = CARDANO_UPLC_TYPE_VALUE;
-  }
-  else
-  {
-    result = CARDANO_ERROR_DECODING;
-  }
-
-  return result;
+  return (tag <= FLAT_TYPE_TAG_VALUE) && (tag != FLAT_TYPE_TAG_LIST) && (tag != FLAT_TYPE_TAG_PAIR) && (tag != FLAT_TYPE_TAG_APPLY) && (tag != FLAT_TYPE_TAG_ARRAY);
 }
 
 /**
@@ -422,9 +550,7 @@ parse_type(
   const size_t                depth,
   const cardano_uplc_type_t** type)
 {
-  uint8_t                  tag    = 0U;
-  cardano_error_t          result = CARDANO_SUCCESS;
-  cardano_uplc_type_kind_t kind   = CARDANO_UPLC_TYPE_INTEGER;
+  type_tag_t tag = FLAT_TYPE_TAG_INTEGER;
 
   if (depth > FLAT_TYPE_MAX_DEPTH)
   {
@@ -436,7 +562,7 @@ parse_type(
     return CARDANO_ERROR_DECODING;
   }
 
-  tag    = tags[*index];
+  tag    = (type_tag_t)tags[*index];
   *index += 1U;
 
   if (tag == FLAT_TYPE_TAG_APPLY)
@@ -447,13 +573,14 @@ parse_type(
     }
 
     {
-      const uint8_t applied = tags[*index];
-      *index                += 1U;
+      const type_tag_t applied = (type_tag_t)tags[*index];
+      *index                   += 1U;
 
       if ((applied == FLAT_TYPE_TAG_LIST) || (applied == FLAT_TYPE_TAG_ARRAY))
       {
         const cardano_uplc_type_t*     element   = NULL;
         cardano_uplc_type_t*           built     = NULL;
+        cardano_error_t                result    = CARDANO_SUCCESS;
         const cardano_uplc_type_kind_t container = (applied == FLAT_TYPE_TAG_LIST) ? CARDANO_UPLC_TYPE_LIST : CARDANO_UPLC_TYPE_ARRAY;
 
         // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
@@ -483,7 +610,7 @@ parse_type(
           return CARDANO_ERROR_DECODING;
         }
 
-        if (tags[*index] != FLAT_TYPE_TAG_PAIR)
+        if ((type_tag_t)tags[*index] != FLAT_TYPE_TAG_PAIR)
         {
           return CARDANO_ERROR_DECODING;
         }
@@ -491,9 +618,10 @@ parse_type(
         *index += 1U;
 
         {
-          const cardano_uplc_type_t* fst   = NULL;
-          const cardano_uplc_type_t* snd   = NULL;
-          cardano_uplc_type_t*       built = NULL;
+          const cardano_uplc_type_t* fst    = NULL;
+          const cardano_uplc_type_t* snd    = NULL;
+          cardano_uplc_type_t*       built  = NULL;
+          cardano_error_t            result = CARDANO_SUCCESS;
 
           // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
           result = parse_type(arena, tags, tag_count, index, depth + 1U, &fst);
@@ -528,25 +656,12 @@ parse_type(
     }
   }
 
-  result = leaf_kind(tag, &kind);
-
-  if (result != CARDANO_SUCCESS)
+  if (!is_leaf_tag(tag))
   {
-    return result;
+    return CARDANO_ERROR_DECODING;
   }
 
-  {
-    cardano_uplc_type_t* built = NULL;
-
-    result = cardano_uplc_type_new(arena, kind, NULL, NULL, &built);
-
-    if (result != CARDANO_SUCCESS)
-    {
-      return result;
-    }
-
-    *type = built;
-  }
+  *type = &LEAF_TYPES[(size_t)tag];
 
   return CARDANO_SUCCESS;
 }
@@ -580,7 +695,7 @@ read_type(
   cardano_error_t result    = CARDANO_SUCCESS;
   uint8_t         more      = 0U;
 
-  result = cardano_uplc_flat_reader_bit(reader, &more);
+  result = read_bits(reader, 1U, &more);
 
   if (result != CARDANO_SUCCESS)
   {
@@ -596,7 +711,7 @@ read_type(
       return CARDANO_ERROR_DECODING;
     }
 
-    result = cardano_uplc_flat_reader_bits8(reader, FLAT_TYPE_TAG_BITS, &tag);
+    result = read_bits(reader, FLAT_TYPE_TAG_BITS, &tag);
 
     if (result != CARDANO_SUCCESS)
     {
@@ -606,7 +721,7 @@ read_type(
     tags[tag_count] = tag;
     tag_count       += 1U;
 
-    result = cardano_uplc_flat_reader_bit(reader, &more);
+    result = read_bits(reader, 1U, &more);
 
     if (result != CARDANO_SUCCESS)
     {
@@ -663,7 +778,14 @@ read_integer(
 {
   cardano_bigint_t* value  = NULL;
   int64_t           small  = 0;
-  cardano_error_t   result = cardano_uplc_flat_reader_integer(reader, &value);
+  cardano_error_t   result = CARDANO_SUCCESS;
+
+  if (read_small_integer(reader, &small))
+  {
+    return cardano_uplc_constant_new_integer_small(arena, small, constant);
+  }
+
+  result = cardano_uplc_flat_reader_integer(reader, &value);
 
   if (result != CARDANO_SUCCESS)
   {
@@ -700,19 +822,16 @@ read_byte_string(
   cardano_uplc_flat_reader_t* reader,
   cardano_uplc_constant_t**   constant)
 {
-  cardano_buffer_t* bytes  = NULL;
-  cardano_error_t   result = cardano_uplc_flat_reader_bytes(reader, &bytes);
+  const byte_t*   bytes  = NULL;
+  size_t          size   = 0U;
+  cardano_error_t result = read_blocks(arena, reader, &bytes, &size);
 
   if (result != CARDANO_SUCCESS)
   {
     return result;
   }
 
-  result = cardano_uplc_constant_new_byte_string(arena, bytes, constant);
-
-  cardano_buffer_unref(&bytes);
-
-  return result;
+  return cardano_uplc_int_constant_new_byte_string_copy(arena, bytes, size, constant);
 }
 
 /**
@@ -734,26 +853,21 @@ read_string(
   cardano_uplc_flat_reader_t* reader,
   cardano_uplc_constant_t**   constant)
 {
-  cardano_buffer_t* bytes  = NULL;
-  cardano_error_t   result = cardano_uplc_flat_reader_bytes(reader, &bytes);
+  const byte_t*   bytes  = NULL;
+  size_t          size   = 0U;
+  cardano_error_t result = read_blocks(arena, reader, &bytes, &size);
 
   if (result != CARDANO_SUCCESS)
   {
     return result;
   }
 
-  if (!is_valid_utf8(cardano_buffer_get_data(bytes), cardano_buffer_get_size(bytes)))
+  if (!is_valid_utf8(bytes, size))
   {
-    cardano_buffer_unref(&bytes);
-
     return CARDANO_ERROR_DECODING;
   }
 
-  result = cardano_uplc_constant_new_string(arena, bytes, constant);
-
-  cardano_buffer_unref(&bytes);
-
-  return result;
+  return cardano_uplc_int_constant_new_string_copy(arena, bytes, size, constant);
 }
 
 /**
@@ -776,18 +890,22 @@ read_data(
   cardano_uplc_flat_reader_t* reader,
   cardano_uplc_constant_t**   constant)
 {
-  cardano_buffer_t*    bytes  = NULL;
+  const byte_t*        bytes  = NULL;
+  size_t               size   = 0U;
   cardano_uplc_data_t* data   = NULL;
-  cardano_error_t      result = cardano_uplc_flat_reader_bytes(reader, &bytes);
+  cardano_error_t      result = read_blocks(arena, reader, &bytes, &size);
 
   if (result != CARDANO_SUCCESS)
   {
     return result;
   }
 
-  result = cardano_uplc_data_from_cbor_bytes(arena, cardano_buffer_get_data(bytes), cardano_buffer_get_size(bytes), &data);
+  if (size == 0U)
+  {
+    return CARDANO_ERROR_DECODING;
+  }
 
-  cardano_buffer_unref(&bytes);
+  result = cardano_uplc_data_from_cbor_bytes(arena, bytes, size, &data);
 
   if (result != CARDANO_SUCCESS)
   {
@@ -832,7 +950,7 @@ read_items(
   cardano_error_t                 result   = CARDANO_SUCCESS;
   uint8_t                         more     = 0U;
 
-  result = cardano_uplc_flat_reader_bit(reader, &more);
+  result = read_bits(reader, 1U, &more);
 
   if (result != CARDANO_SUCCESS)
   {
@@ -876,7 +994,7 @@ read_items(
     list[length] = element;
     length       += 1U;
 
-    result = cardano_uplc_flat_reader_bit(reader, &more);
+    result = read_bits(reader, 1U, &more);
 
     if (result != CARDANO_SUCCESS)
     {
@@ -1092,7 +1210,7 @@ read_value(
     {
       uint8_t bit = 0U;
 
-      result = cardano_uplc_flat_reader_bit(reader, &bit);
+      result = read_bits(reader, 1U, &bit);
 
       if (result == CARDANO_SUCCESS)
       {
@@ -1225,7 +1343,7 @@ read_term_list(
   cardano_error_t             result   = CARDANO_SUCCESS;
   uint8_t                     more     = 0U;
 
-  result = cardano_uplc_flat_reader_bit(reader, &more);
+  result = read_bits(reader, 1U, &more);
 
   if (result != CARDANO_SUCCESS)
   {
@@ -1269,7 +1387,7 @@ read_term_list(
     list[length] = element;
     length       += 1U;
 
-    result = cardano_uplc_flat_reader_bit(reader, &more);
+    result = read_bits(reader, 1U, &more);
 
     if (result != CARDANO_SUCCESS)
     {
@@ -1309,7 +1427,7 @@ read_builtin(
 {
   uint8_t              tag    = 0U;
   cardano_uplc_term_t* built  = NULL;
-  cardano_error_t      result = cardano_uplc_flat_reader_bits8(reader, FLAT_BUILTIN_TAG_BITS, &tag);
+  cardano_error_t      result = read_bits(reader, FLAT_BUILTIN_TAG_BITS, &tag);
 
   if (result != CARDANO_SUCCESS)
   {
@@ -1379,7 +1497,7 @@ read_constr(
     return CARDANO_ERROR_DECODING;
   }
 
-  result = cardano_uplc_flat_reader_word(reader, &tag);
+  result = cardano_uplc_int_flat_word(reader, &tag);
 
   if (result != CARDANO_SUCCESS)
   {
@@ -1477,6 +1595,49 @@ read_case(
 }
 
 /**
+ * \brief The number of arguments \ref read_term keeps waiting before it recurses.
+ */
+enum
+{
+  PENDING_TERMS_MAX = 48
+};
+
+/**
+ * \brief A term still to be read.
+ */
+typedef struct
+{
+    const cardano_uplc_term_t** slot;
+    size_t                      nesting;
+} pending_term_t;
+
+/**
+ * \brief Moves a reader to a bit offset.
+ *
+ * \param[in,out] reader The reader.
+ * \param[in] offset The offset from the start of the buffer, in bits.
+ */
+static inline void
+seek_bit(cardano_uplc_flat_reader_t* reader, const size_t offset)
+{
+  reader->byte_pos = offset >> 3U;
+  reader->bit_pos  = (uint8_t)(offset & 7U);
+}
+
+/**
+ * \brief Gives the bit offset of a reader.
+ *
+ * \param[in] reader The reader.
+ *
+ * \return The offset from the start of the buffer, in bits.
+ */
+static inline size_t
+tell_bit(const cardano_uplc_flat_reader_t* reader)
+{
+  return (reader->byte_pos << 3U) + (size_t)reader->bit_pos;
+}
+
+/**
  * \brief Reads a single term, dispatching on the 4-bit term tag.
  *
  * Recursion through the nested forms is bounded by \ref FLAT_TERM_MAX_DEPTH so a
@@ -1501,167 +1662,246 @@ read_term(
   const size_t                depth,
   const cardano_uplc_term_t** term)
 {
-  uint8_t         tag    = 0U;
-  cardano_error_t result = CARDANO_SUCCESS;
+  const byte_t*               buffer  = reader->buffer;
+  const size_t                size    = reader->size;
+  size_t                      offset  = tell_bit(reader);
+  const cardano_uplc_term_t** slot    = term;
+  size_t                      nesting = depth;
+  size_t                      waiting = 0U;
+  pending_term_t              pending[PENDING_TERMS_MAX];
 
-  if (depth > FLAT_TERM_MAX_DEPTH)
+  /*
+   * Each pass reads one term into the slot its parent keeps for it, and the
+   * argument of an application waits in pending while its function is read. The
+   * position is kept in a local variable and given back to the reader around calls.
+   */
+  while (slot != NULL)
   {
-    return CARDANO_ERROR_DECODING;
-  }
+    cardano_uplc_term_t* built     = NULL;
+    const size_t         byte_pos  = offset >> 3U;
+    const uint32_t       bit_pos   = (uint32_t)(offset & 7U);
+    uint32_t             window    = 0U;
+    uint32_t             tag_bits  = 0U;
+    cardano_error_t      result    = CARDANO_SUCCESS;
+    bool                 is_closed = false;
 
-  result = cardano_uplc_flat_reader_bits8(reader, FLAT_TERM_TAG_BITS, &tag);
+    if ((nesting > FLAT_TERM_MAX_DEPTH) || (byte_pos >= size))
+    {
+      return CARDANO_ERROR_DECODING;
+    }
 
-  if (result != CARDANO_SUCCESS)
-  {
-    return result;
-  }
+    /* The window holds the tag and, for a short variable, its whole index. */
+    window = (uint32_t)buffer[byte_pos] << 16U;
 
-  if (tag == FLAT_TERM_TAG_VAR)
-  {
-    size_t               index = 0U;
-    cardano_uplc_term_t* built = NULL;
+    if ((size - byte_pos) > 2U)
+    {
+      window |= ((uint32_t)buffer[byte_pos + 1U] << 8U) | (uint32_t)buffer[byte_pos + 2U];
+    }
+    else if ((size - byte_pos) > 1U)
+    {
+      window |= (uint32_t)buffer[byte_pos + 1U] << 8U;
+    }
+    else if (bit_pos > 4U)
+    {
+      return CARDANO_ERROR_DECODING;
+    }
+    else
+    {
+      /* The tag ends in the last byte. */
+    }
 
-    result = cardano_uplc_flat_reader_word(reader, &index);
+    window   = (window << (8U + bit_pos));
+    tag_bits = window >> 28U;
+    offset   += FLAT_TERM_TAG_BITS;
+
+    switch ((term_tag_t)tag_bits)
+    {
+      case FLAT_TERM_TAG_VAR:
+      {
+        const uint32_t group = (window >> 20U) & 0xFFU;
+        size_t         index = (size_t)group;
+
+        if ((index >= 0x80U) || ((size - byte_pos) <= 2U))
+        {
+          seek_bit(reader, offset);
+
+          result = cardano_uplc_flat_reader_word(reader, &index);
+
+          if (result != CARDANO_SUCCESS)
+          {
+            return result;
+          }
+
+          offset = tell_bit(reader);
+        }
+        else
+        {
+          offset += 8U;
+        }
+
+        built = new_term(arena, CARDANO_UPLC_TERM_VAR, sizeof(built->as.var_index));
+
+        if (built == NULL)
+        {
+          return CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
+        }
+
+        built->as.var_index = (uint64_t)index;
+        *slot               = built;
+        is_closed           = true;
+
+        break;
+      }
+
+      case FLAT_TERM_TAG_APPLY:
+      {
+        built = new_term(arena, CARDANO_UPLC_TERM_APPLY, sizeof(built->as.apply));
+
+        if (built == NULL)
+        {
+          return CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
+        }
+
+        *slot   = built;
+        nesting += 1U;
+
+        if (waiting < (size_t)PENDING_TERMS_MAX)
+        {
+          pending[waiting].slot    = &built->as.apply.argument;
+          pending[waiting].nesting = nesting;
+          waiting                  += 1U;
+          slot                     = &built->as.apply.function;
+        }
+        else
+        {
+          seek_bit(reader, offset);
+
+          // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
+          result = read_term(arena, reader, rules, nesting, &built->as.apply.function);
+          offset = tell_bit(reader);
+          slot   = &built->as.apply.argument;
+        }
+
+        break;
+      }
+
+      case FLAT_TERM_TAG_DELAY:
+      case FLAT_TERM_TAG_LAMBDA:
+      case FLAT_TERM_TAG_FORCE:
+      {
+        const term_tag_t         tag  = (term_tag_t)tag_bits;
+        cardano_uplc_term_kind_t kind = CARDANO_UPLC_TERM_LAMBDA;
+
+        if (tag != FLAT_TERM_TAG_LAMBDA)
+        {
+          kind = (tag == FLAT_TERM_TAG_DELAY) ? CARDANO_UPLC_TERM_DELAY : CARDANO_UPLC_TERM_FORCE;
+        }
+
+        built = new_term(arena, kind, sizeof(built->as.unary));
+
+        if (built == NULL)
+        {
+          return CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
+        }
+
+        *slot   = built;
+        slot    = &built->as.unary;
+        nesting += 1U;
+
+        break;
+      }
+
+      case FLAT_TERM_TAG_CONSTANT:
+      {
+        cardano_uplc_constant_t* constant = NULL;
+
+        seek_bit(reader, offset);
+
+        result = read_constant(arena, reader, rules, &constant);
+
+        if (result == CARDANO_SUCCESS)
+        {
+          result = cardano_uplc_term_new_constant(arena, constant, &built);
+        }
+
+        offset    = tell_bit(reader);
+        *slot     = built;
+        is_closed = true;
+
+        break;
+      }
+
+      case FLAT_TERM_TAG_ERROR:
+      {
+        result    = cardano_uplc_term_new_error(arena, &built);
+        *slot     = built;
+        is_closed = true;
+
+        break;
+      }
+
+      case FLAT_TERM_TAG_BUILTIN:
+      {
+        seek_bit(reader, offset);
+
+        result    = read_builtin(arena, reader, rules, slot);
+        offset    = tell_bit(reader);
+        is_closed = true;
+
+        break;
+      }
+
+      case FLAT_TERM_TAG_CONSTR:
+      {
+        seek_bit(reader, offset);
+
+        // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
+        result    = read_constr(arena, reader, rules, nesting, slot);
+        offset    = tell_bit(reader);
+        is_closed = true;
+
+        break;
+      }
+
+      case FLAT_TERM_TAG_CASE:
+      {
+        seek_bit(reader, offset);
+
+        // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
+        result    = read_case(arena, reader, rules, nesting, slot);
+        offset    = tell_bit(reader);
+        is_closed = true;
+
+        break;
+      }
+
+      default:
+      {
+        return CARDANO_ERROR_DECODING;
+      }
+    }
 
     if (result != CARDANO_SUCCESS)
     {
       return result;
     }
 
-    result = cardano_uplc_term_new_var(arena, (uint64_t)index, &built);
-
-    if (result == CARDANO_SUCCESS)
+    if (is_closed)
     {
-      *term = built;
+      slot = NULL;
+
+      if (waiting > 0U)
+      {
+        waiting -= 1U;
+        slot    = pending[waiting].slot;
+        nesting = pending[waiting].nesting;
+      }
     }
   }
-  else if (tag == FLAT_TERM_TAG_DELAY)
-  {
-    const cardano_uplc_term_t* body  = NULL;
-    cardano_uplc_term_t*       built = NULL;
 
-    // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
-    result = read_term(arena, reader, rules, depth + 1U, &body);
+  seek_bit(reader, offset);
 
-    if (result == CARDANO_SUCCESS)
-    {
-      result = cardano_uplc_term_new_delay(arena, body, &built);
-    }
-
-    if (result == CARDANO_SUCCESS)
-    {
-      *term = built;
-    }
-  }
-  else if (tag == FLAT_TERM_TAG_LAMBDA)
-  {
-    const cardano_uplc_term_t* body  = NULL;
-    cardano_uplc_term_t*       built = NULL;
-
-    // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
-    result = read_term(arena, reader, rules, depth + 1U, &body);
-
-    if (result == CARDANO_SUCCESS)
-    {
-      result = cardano_uplc_term_new_lambda(arena, body, &built);
-    }
-
-    if (result == CARDANO_SUCCESS)
-    {
-      *term = built;
-    }
-  }
-  else if (tag == FLAT_TERM_TAG_APPLY)
-  {
-    const cardano_uplc_term_t* function = NULL;
-    const cardano_uplc_term_t* argument = NULL;
-    cardano_uplc_term_t*       built    = NULL;
-
-    // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
-    result = read_term(arena, reader, rules, depth + 1U, &function);
-
-    if (result == CARDANO_SUCCESS)
-    {
-      // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
-      result = read_term(arena, reader, rules, depth + 1U, &argument);
-    }
-
-    if (result == CARDANO_SUCCESS)
-    {
-      result = cardano_uplc_term_new_apply(arena, function, argument, &built);
-    }
-
-    if (result == CARDANO_SUCCESS)
-    {
-      *term = built;
-    }
-  }
-  else if (tag == FLAT_TERM_TAG_CONSTANT)
-  {
-    cardano_uplc_constant_t* constant = NULL;
-    cardano_uplc_term_t*     built    = NULL;
-
-    result = read_constant(arena, reader, rules, &constant);
-
-    if (result == CARDANO_SUCCESS)
-    {
-      result = cardano_uplc_term_new_constant(arena, constant, &built);
-    }
-
-    if (result == CARDANO_SUCCESS)
-    {
-      *term = built;
-    }
-  }
-  else if (tag == FLAT_TERM_TAG_FORCE)
-  {
-    const cardano_uplc_term_t* body  = NULL;
-    cardano_uplc_term_t*       built = NULL;
-
-    // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
-    result = read_term(arena, reader, rules, depth + 1U, &body);
-
-    if (result == CARDANO_SUCCESS)
-    {
-      result = cardano_uplc_term_new_force(arena, body, &built);
-    }
-
-    if (result == CARDANO_SUCCESS)
-    {
-      *term = built;
-    }
-  }
-  else if (tag == FLAT_TERM_TAG_ERROR)
-  {
-    cardano_uplc_term_t* built = NULL;
-
-    result = cardano_uplc_term_new_error(arena, &built);
-
-    if (result == CARDANO_SUCCESS)
-    {
-      *term = built;
-    }
-  }
-  else if (tag == FLAT_TERM_TAG_BUILTIN)
-  {
-    result = read_builtin(arena, reader, rules, term);
-  }
-  else if (tag == FLAT_TERM_TAG_CONSTR)
-  {
-    // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
-    result = read_constr(arena, reader, rules, depth, term);
-  }
-  else if (tag == FLAT_TERM_TAG_CASE)
-  {
-    // cppcheck-suppress misra-c2012-17.2; Reason: bounded-depth recursion limited by program/data nesting and the execution budget
-    result = read_case(arena, reader, rules, depth, term);
-  }
-  else
-  {
-    result = CARDANO_ERROR_DECODING;
-  }
-
-  return result;
+  return CARDANO_SUCCESS;
 }
 
 /**
@@ -1698,21 +1938,21 @@ decode_program(
   cardano_error_t            status        = CARDANO_SUCCESS;
   decode_rules_t             program_rules = *rules;
 
-  status = cardano_uplc_flat_reader_word(reader, &major);
+  status = cardano_uplc_int_flat_word(reader, &major);
 
   if (status != CARDANO_SUCCESS)
   {
     return status;
   }
 
-  status = cardano_uplc_flat_reader_word(reader, &minor);
+  status = cardano_uplc_int_flat_word(reader, &minor);
 
   if (status != CARDANO_SUCCESS)
   {
     return status;
   }
 
-  status = cardano_uplc_flat_reader_word(reader, &patch);
+  status = cardano_uplc_int_flat_word(reader, &patch);
 
   if (status != CARDANO_SUCCESS)
   {
@@ -1789,7 +2029,16 @@ cardano_uplc_flat_decode_term(
     return CARDANO_ERROR_POINTER_IS_NULL;
   }
 
-  return read_term(arena, reader, &UNRESTRICTED_RULES, 0U, term);
+  const cardano_uplc_term_t* decoded = NULL;
+  cardano_error_t            result  = read_term(arena, reader, &UNRESTRICTED_RULES, 0U, &decoded);
+
+  /* A failed decode leaves a partial term, which the caller must not see. */
+  if (result == CARDANO_SUCCESS)
+  {
+    *term = decoded;
+  }
+
+  return result;
 }
 
 cardano_error_t

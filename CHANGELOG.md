@@ -1,6 +1,8 @@
 Unreleased
 ---------------------
 
+- The native UPLC evaluator is faster, taking about half the time or less of rc.9 on the plutus_use_cases and mainnet corpora of cardano-plutus-vm-benchmark. The machine keeps continuations on a contiguous stack instead of allocating a frame for each one, builtins with a constant cost no longer measure their arguments, the flat decoder reads terms without recursion, and big integer division creates no temporary objects. Results and execution budgets are unchanged.
+
 V2.0.0-rc.9
 ---------------------
 

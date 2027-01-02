@@ -45,6 +45,7 @@
 #include <cstring>
 #include <gmock/gmock.h>
 #include <string>
+#include <vector>
 
 /* STATIC HELPERS ************************************************************/
 
@@ -706,6 +707,96 @@ TEST(cardano_uplc_builtin_body, quotientAndRemainderTruncateTowardZero)
 
   EXPECT_EQ(eval_ok("(program 1.0.0 [ [ (builtin remainderInteger) (con integer -7) ] (con integer 2) ])"), "(con integer -1)");
   EXPECT_EQ(eval_ok("(program 1.0.0 [ [ (builtin remainderInteger) (con integer 7) ] (con integer -2) ])"), "(con integer 1)");
+}
+
+TEST(cardano_uplc_builtin_body, integerArithmeticAgreesWithBigintsAroundWordBoundaries)
+{
+  // Arrange: the values around 2^63, 2^64, 2^127 and 2^128, where the machine
+  // changes between native, 128-bit and big integer arithmetic.
+  static const char* const kMagnitudes[] = {
+    "0", "1", "2", "3", "4294967296", "9223372036854775806", "9223372036854775807", "9223372036854775808", "9223372036854775809", "18446744073709551614", "18446744073709551615", "18446744073709551616", "18446744073709551617", "170141183460469231731687303715884105727", "170141183460469231731687303715884105728", "170141183460469231731687303715884105729", "340282366920938463463374607431768211454", "340282366920938463463374607431768211455", "340282366920938463463374607431768211456", "340282366920938463463374607431768211457"
+  };
+  static const char* const kOperations[] = {
+    "addInteger", "subtractInteger", "multiplyInteger", "quotientInteger", "remainderInteger", "divideInteger", "modInteger"
+  };
+
+  std::vector<std::string> values;
+
+  for (const char* magnitude: kMagnitudes)
+  {
+    values.emplace_back(magnitude);
+
+    if (std::string(magnitude) != "0")
+    {
+      values.push_back(std::string("-") + magnitude);
+    }
+  }
+
+  for (const std::string& x: values)
+  {
+    for (const std::string& y: values)
+    {
+      cardano_bigint_t* a         = nullptr;
+      cardano_bigint_t* b         = nullptr;
+      cardano_bigint_t* quotient  = nullptr;
+      cardano_bigint_t* remainder = nullptr;
+
+      ASSERT_EQ(cardano_bigint_from_string(x.c_str(), x.size(), 10, &a), CARDANO_SUCCESS);
+      ASSERT_EQ(cardano_bigint_from_string(y.c_str(), y.size(), 10, &b), CARDANO_SUCCESS);
+      ASSERT_EQ(cardano_bigint_from_int(0, &quotient), CARDANO_SUCCESS);
+      ASSERT_EQ(cardano_bigint_from_int(0, &remainder), CARDANO_SUCCESS);
+
+      for (size_t op = 0U; op < 7U; ++op)
+      {
+        const bool        divides  = op >= 3U;
+        const std::string program  = std::string("(program 1.0.0 [ [ (builtin ") + kOperations[op] + ") (con integer " + x + ") ] (con integer " + y + ") ])";
+        cardano_bigint_t* expected = quotient;
+
+        if (divides && cardano_bigint_is_zero(b))
+        {
+          cardano_uplc_eval_status_t status = CARDANO_UPLC_EVAL_SUCCESS;
+          (void)evaluate_to_render(program.c_str(), &status);
+          EXPECT_EQ(status, CARDANO_UPLC_EVAL_ERROR_TERM) << program;
+          continue;
+        }
+
+        if (op == 0U)
+        {
+          cardano_bigint_add(a, b, quotient);
+        }
+        else if (op == 1U)
+        {
+          cardano_bigint_subtract(a, b, quotient);
+        }
+        else if (op == 2U)
+        {
+          cardano_bigint_multiply(a, b, quotient);
+        }
+        else
+        {
+          cardano_bigint_divide_and_reminder(a, b, quotient, remainder);
+
+          if ((op >= 5U) && !cardano_bigint_is_zero(remainder) && (cardano_bigint_signum(remainder) != cardano_bigint_signum(b)))
+          {
+            cardano_bigint_decrement(quotient);
+            cardano_bigint_add(remainder, b, remainder);
+          }
+
+          expected = ((op == 3U) || (op == 5U)) ? quotient : remainder;
+        }
+
+        // Act & Assert
+        std::string text(cardano_bigint_get_string_size(expected, 10), '\0');
+        ASSERT_EQ(cardano_bigint_to_string(expected, &text[0], text.size(), 10), CARDANO_SUCCESS);
+        EXPECT_EQ(eval_ok(program.c_str()), std::string("(con integer ") + text.c_str() + ")") << program;
+      }
+
+      cardano_bigint_unref(&a);
+      cardano_bigint_unref(&b);
+      cardano_bigint_unref(&quotient);
+      cardano_bigint_unref(&remainder);
+    }
+  }
 }
 
 TEST(cardano_uplc_builtin_body, divideByZeroIsAScriptError)

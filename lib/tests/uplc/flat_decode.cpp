@@ -30,7 +30,9 @@
 #include "../../src/uplc/ast/uplc_int.h"
 #include "../../src/uplc/data/uplc_data.h"
 #include "../../src/uplc/flat/flat_decode.h"
+#include "../../src/uplc/flat/flat_encode.h"
 #include "../../src/uplc/flat/flat_reader.h"
+#include "../../src/uplc/syntax/text_parser.h"
 
 #include "../allocators_helpers.h"
 #include "../src/allocators.h"
@@ -1851,11 +1853,12 @@ TEST(cardano_uplc_flat_decode_constant, propagatesTypeNodeAllocationFailure)
 
 TEST(cardano_uplc_flat_decode_constant, propagatesValueAllocationFailure)
 {
-  // Arrange: integer value allocation fails partway through the decode.
+  // Arrange: integer value allocation fails partway through the decode. Only
+  // integers of more than 62 bits are read into a bigint.
   BitWriter w;
   w.type_tag(0U);
   w.end_type_list();
-  w.integer(123456789);
+  w.integer(INT64_MAX);
 
   cardano_uplc_arena_t*    arena    = make_arena();
   cardano_uplc_constant_t* constant = nullptr;
@@ -3250,4 +3253,114 @@ TEST(cardano_uplc_program_from_ledger_script, rejectsMalformedScriptBytes)
 
   EXPECT_EQ(decode_ledger_script(empty, CARDANO_UPLC_LANG_VERSION_V3, 12U, &program), CARDANO_ERROR_DECODING);
   EXPECT_EQ(decode_ledger_script(raw, CARDANO_UPLC_LANG_VERSION_V1, 12U, &program), CARDANO_ERROR_DECODING);
+}
+
+/**
+ * \brief Encodes a program with every term kind, a byte string and a data constant
+ *        of several blocks, and \p applications nested applications.
+ */
+static std::vector<byte_t>
+encode_every_term_kind(const int applications)
+{
+  std::string long_bytes;
+
+  for (int i = 0; i < 600; ++i)
+  {
+    long_bytes += "a7";
+  }
+
+  std::string term = "[(lam f (case (constr 1 f (force (delay (con integer 123456789012345678901234567890)))) (error) "
+                     "(lam a (lam b (constr 0 a b f))))) (builtin addInteger)]";
+
+  term = "(constr 2 " + term + " (con bytestring #" + long_bytes + ") (con string \"text\") (con data (List [B #" + long_bytes.substr(0, 128) + ", B #" + long_bytes.substr(0, 128) + ", B #" + long_bytes.substr(0, 128) + ", B #" + long_bytes.substr(0, 128) + ", I 5])) (con (list integer) [1, -2, 300]))";
+
+  for (int i = 0; i < applications; ++i)
+  {
+    term = "[" + term + " (con unit ())]";
+  }
+
+  const std::string             source  = "(program 1.1.0 " + term + ")";
+  cardano_uplc_arena_t*         arena   = make_arena();
+  const cardano_uplc_program_t* program = nullptr;
+  size_t                        offset  = 0U;
+  cardano_buffer_t*             buffer  = nullptr;
+
+  EXPECT_EQ(cardano_uplc_parse_program(arena, source.c_str(), source.size(), &program, &offset), CARDANO_SUCCESS);
+  EXPECT_EQ(cardano_uplc_int_flat_encode_program(program, &buffer), CARDANO_SUCCESS);
+
+  const byte_t*             data = cardano_buffer_get_data(buffer);
+  const std::vector<byte_t> encoded(data, data + cardano_buffer_get_size(buffer));
+
+  cardano_buffer_unref(&buffer);
+  cardano_uplc_arena_free(&arena);
+
+  return encoded;
+}
+
+TEST(cardano_uplc_flat_decode_program, rejectsEveryTruncationOfAProgram)
+{
+  const std::vector<byte_t> encoded = encode_every_term_kind(3);
+
+  for (size_t size = 0U; size <= encoded.size(); ++size)
+  {
+    // The copy has the exact size, so a read past the end is visible to memory checkers.
+    const std::vector<byte_t>     bytes(encoded.begin(), encoded.begin() + static_cast<std::ptrdiff_t>(size));
+    cardano_uplc_arena_t*         arena   = make_arena();
+    const cardano_uplc_program_t* program = nullptr;
+    cardano_uplc_flat_reader_t    reader;
+    cardano_error_t               result = cardano_uplc_flat_reader_init(&reader, bytes.data(), bytes.size());
+
+    if (result == CARDANO_SUCCESS)
+    {
+      result = cardano_uplc_flat_decode_program(arena, &reader, &program);
+    }
+
+    EXPECT_EQ(result == CARDANO_SUCCESS, size == encoded.size()) << size;
+    EXPECT_EQ(program != nullptr, size == encoded.size()) << size;
+
+    cardano_uplc_arena_free(&arena);
+  }
+}
+
+TEST(cardano_uplc_flat_decode_program, failsCleanlyAtEveryAllocation)
+{
+  // Past 48 waiting arguments the decoder reads the function of an application recursively.
+  const std::vector<byte_t> encoded   = encode_every_term_kind(60);
+  bool                      succeeded = false;
+  int                       failures  = 0;
+
+  for (int nth = 1; (nth <= 2000) && !succeeded; ++nth)
+  {
+    cardano_uplc_arena_t*         arena   = nullptr;
+    const cardano_uplc_program_t* program = nullptr;
+    cardano_uplc_flat_reader_t    reader;
+
+    EXPECT_EQ(cardano_uplc_arena_new(8U, &arena), CARDANO_SUCCESS);
+    EXPECT_EQ(cardano_uplc_flat_reader_init(&reader, encoded.data(), encoded.size()), CARDANO_SUCCESS);
+
+    reset_allocators_run_count();
+    set_malloc_limit(nth);
+    cardano_set_allocators(fail_malloc_at_limit, realloc, free);
+
+    const cardano_error_t result = cardano_uplc_flat_decode_program(arena, &reader, &program);
+
+    cardano_set_allocators(malloc, realloc, free);
+    reset_limited_malloc();
+
+    if (result == CARDANO_SUCCESS)
+    {
+      EXPECT_NE(program, nullptr);
+      succeeded = true;
+    }
+    else
+    {
+      EXPECT_EQ(program, nullptr) << nth;
+      ++failures;
+    }
+
+    cardano_uplc_arena_free(&arena);
+  }
+
+  EXPECT_TRUE(succeeded);
+  EXPECT_GT(failures, 0);
 }

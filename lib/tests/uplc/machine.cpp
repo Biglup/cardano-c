@@ -26,15 +26,18 @@
 #include "../../src/uplc/cost/uplc_builtin_costs.h"
 #include "../../src/uplc/cost/uplc_machine_costs.h"
 #include "../../src/uplc/machine/uplc_machine.h"
+#include <cardano/buffer.h>
 #include <cardano/common/bigint.h>
 #include <cardano/error.h>
 
 #include "../../src/uplc/arena/uplc_arena.h"
 #include "../../src/uplc/ast/uplc_int.h"
 #include "../../src/uplc/data/uplc_data.h"
+#include "../../src/uplc/flat/flat_decode.h"
+#include "../../src/uplc/flat/flat_encode.h"
+#include "../../src/uplc/flat/flat_reader.h"
 #include "../../src/uplc/machine/uplc_env.h"
 #include "../../src/uplc/machine/uplc_frame.h"
-#include "../../src/uplc/machine/uplc_state_kind.h"
 #include "../../src/uplc/machine/uplc_value.h"
 #include "../../src/uplc/syntax/text_parser.h"
 
@@ -93,13 +96,6 @@ new_error_term(cardano_uplc_arena_t* arena)
 }
 
 /* UNIT TESTS - STATE AND BUDGET ********************************************/
-
-TEST(cardano_uplc_machine_state, kindsHaveTheExpectedValues)
-{
-  EXPECT_EQ(static_cast<int>(CARDANO_UPLC_STATE_COMPUTE), 0);
-  EXPECT_EQ(static_cast<int>(CARDANO_UPLC_STATE_RETURN), 1);
-  EXPECT_EQ(static_cast<int>(CARDANO_UPLC_STATE_DONE), 2);
-}
 
 TEST(cardano_uplc_machine_budget, holdsSignedValuesThatMayGoNegative)
 {
@@ -679,516 +675,6 @@ TEST(cardano_uplc_value_new_constr, failsOnArenaAllocationFailure)
 }
 
 /* UNIT TESTS - FRAMES ******************************************************/
-
-TEST(cardano_uplc_frame_new_no_frame, setsKindAndHasNoContext)
-{
-  cardano_uplc_arena_t* arena = new_arena();
-  cardano_uplc_frame_t* frame = nullptr;
-
-  EXPECT_EQ(cardano_uplc_frame_new_no_frame(arena, &frame), CARDANO_SUCCESS);
-  EXPECT_EQ(frame->kind, CARDANO_UPLC_FRAME_NO_FRAME);
-
-  cardano_uplc_arena_free(&arena);
-}
-
-TEST(cardano_uplc_frame_new_no_frame, failsOnNullArgs)
-{
-  cardano_uplc_arena_t* arena = new_arena();
-  cardano_uplc_frame_t* frame = nullptr;
-
-  EXPECT_EQ(cardano_uplc_frame_new_no_frame(nullptr, &frame), CARDANO_ERROR_POINTER_IS_NULL);
-  EXPECT_EQ(cardano_uplc_frame_new_no_frame(arena, nullptr), CARDANO_ERROR_POINTER_IS_NULL);
-
-  cardano_uplc_arena_free(&arena);
-}
-
-TEST(cardano_uplc_frame_new_no_frame, failsOnArenaAllocationFailure)
-{
-  cardano_uplc_arena_t* arena = new_arena();
-  cardano_uplc_frame_t* frame = nullptr;
-
-  reset_allocators_run_count();
-  cardano_set_allocators(fail_right_away_malloc, realloc, free);
-
-  cardano_error_t error = cardano_uplc_frame_new_no_frame(arena, &frame);
-
-  cardano_set_allocators(malloc, realloc, free);
-
-  EXPECT_EQ(error, CARDANO_ERROR_MEMORY_ALLOCATION_FAILED);
-  EXPECT_EQ(frame, nullptr);
-
-  cardano_uplc_arena_free(&arena);
-}
-
-TEST(cardano_uplc_frame_new_await_arg, setsKindValueAndChainsContext)
-{
-  // Arrange
-  cardano_uplc_arena_t*       arena = new_arena();
-  const cardano_uplc_value_t* fun   = new_unit_value(arena);
-  cardano_uplc_frame_t*       inner = nullptr;
-  cardano_uplc_frame_t*       frame = nullptr;
-
-  EXPECT_EQ(cardano_uplc_frame_new_no_frame(arena, &inner), CARDANO_SUCCESS);
-
-  // Act
-  cardano_error_t error = cardano_uplc_frame_new_await_arg(arena, fun, inner, &frame);
-
-  // Assert
-  EXPECT_EQ(error, CARDANO_SUCCESS);
-  EXPECT_EQ(frame->kind, CARDANO_UPLC_FRAME_AWAIT_ARG);
-  EXPECT_EQ(frame->as.await_arg.value, fun);
-  EXPECT_EQ(frame->as.await_arg.ctx, inner);
-
-  // Cleanup
-  cardano_uplc_arena_free(&arena);
-}
-
-TEST(cardano_uplc_frame_new_await_arg, failsOnNullArgs)
-{
-  cardano_uplc_arena_t*       arena = new_arena();
-  const cardano_uplc_value_t* fun   = new_unit_value(arena);
-  cardano_uplc_frame_t*       inner = nullptr;
-  cardano_uplc_frame_t*       frame = nullptr;
-
-  EXPECT_EQ(cardano_uplc_frame_new_no_frame(arena, &inner), CARDANO_SUCCESS);
-
-  EXPECT_EQ(cardano_uplc_frame_new_await_arg(nullptr, fun, inner, &frame), CARDANO_ERROR_POINTER_IS_NULL);
-  EXPECT_EQ(cardano_uplc_frame_new_await_arg(arena, nullptr, inner, &frame), CARDANO_ERROR_POINTER_IS_NULL);
-  EXPECT_EQ(cardano_uplc_frame_new_await_arg(arena, fun, nullptr, &frame), CARDANO_ERROR_POINTER_IS_NULL);
-  EXPECT_EQ(cardano_uplc_frame_new_await_arg(arena, fun, inner, nullptr), CARDANO_ERROR_POINTER_IS_NULL);
-
-  cardano_uplc_arena_free(&arena);
-}
-
-TEST(cardano_uplc_frame_new_await_arg, failsOnArenaAllocationFailure)
-{
-  cardano_uplc_arena_t*       prereq = new_arena();
-  cardano_uplc_arena_t*       arena  = new_arena();
-  const cardano_uplc_value_t* fun    = new_unit_value(prereq);
-  cardano_uplc_frame_t*       inner  = nullptr;
-  cardano_uplc_frame_t*       frame  = nullptr;
-
-  EXPECT_EQ(cardano_uplc_frame_new_no_frame(prereq, &inner), CARDANO_SUCCESS);
-
-  reset_allocators_run_count();
-  cardano_set_allocators(fail_right_away_malloc, realloc, free);
-
-  cardano_error_t error = cardano_uplc_frame_new_await_arg(arena, fun, inner, &frame);
-
-  cardano_set_allocators(malloc, realloc, free);
-
-  EXPECT_EQ(error, CARDANO_ERROR_MEMORY_ALLOCATION_FAILED);
-  EXPECT_EQ(frame, nullptr);
-
-  cardano_uplc_arena_free(&arena);
-  cardano_uplc_arena_free(&prereq);
-}
-
-TEST(cardano_uplc_frame_new_await_fun_term, setsKindEnvTermAndChainsContext)
-{
-  // Arrange
-  cardano_uplc_arena_t*       arena = new_arena();
-  const cardano_uplc_term_t*  term  = new_error_term(arena);
-  const cardano_uplc_value_t* held  = new_unit_value(arena);
-  const cardano_uplc_env_t*   env   = nullptr;
-  cardano_uplc_frame_t*       inner = nullptr;
-  cardano_uplc_frame_t*       frame = nullptr;
-
-  EXPECT_EQ(cardano_uplc_env_extend(arena, nullptr, held, &env), CARDANO_SUCCESS);
-  EXPECT_EQ(cardano_uplc_frame_new_no_frame(arena, &inner), CARDANO_SUCCESS);
-
-  // Act
-  cardano_error_t error = cardano_uplc_frame_new_await_fun_term(arena, env, term, inner, &frame);
-
-  // Assert
-  EXPECT_EQ(error, CARDANO_SUCCESS);
-  EXPECT_EQ(frame->kind, CARDANO_UPLC_FRAME_AWAIT_FUN_TERM);
-  EXPECT_EQ(frame->as.await_fun_term.env, env);
-  EXPECT_EQ(frame->as.await_fun_term.term, term);
-  EXPECT_EQ(frame->as.await_fun_term.ctx, inner);
-
-  // Cleanup
-  cardano_uplc_arena_free(&arena);
-}
-
-TEST(cardano_uplc_frame_new_await_fun_term, failsOnNullArgs)
-{
-  cardano_uplc_arena_t*      arena = new_arena();
-  const cardano_uplc_term_t* term  = new_error_term(arena);
-  cardano_uplc_frame_t*      inner = nullptr;
-  cardano_uplc_frame_t*      frame = nullptr;
-
-  EXPECT_EQ(cardano_uplc_frame_new_no_frame(arena, &inner), CARDANO_SUCCESS);
-
-  EXPECT_EQ(cardano_uplc_frame_new_await_fun_term(nullptr, nullptr, term, inner, &frame), CARDANO_ERROR_POINTER_IS_NULL);
-  EXPECT_EQ(cardano_uplc_frame_new_await_fun_term(arena, nullptr, nullptr, inner, &frame), CARDANO_ERROR_POINTER_IS_NULL);
-  EXPECT_EQ(cardano_uplc_frame_new_await_fun_term(arena, nullptr, term, nullptr, &frame), CARDANO_ERROR_POINTER_IS_NULL);
-  EXPECT_EQ(cardano_uplc_frame_new_await_fun_term(arena, nullptr, term, inner, nullptr), CARDANO_ERROR_POINTER_IS_NULL);
-
-  cardano_uplc_arena_free(&arena);
-}
-
-TEST(cardano_uplc_frame_new_await_fun_term, failsOnArenaAllocationFailure)
-{
-  cardano_uplc_arena_t*      prereq = new_arena();
-  cardano_uplc_arena_t*      arena  = new_arena();
-  const cardano_uplc_term_t* term   = new_error_term(prereq);
-  cardano_uplc_frame_t*      inner  = nullptr;
-  cardano_uplc_frame_t*      frame  = nullptr;
-
-  EXPECT_EQ(cardano_uplc_frame_new_no_frame(prereq, &inner), CARDANO_SUCCESS);
-
-  reset_allocators_run_count();
-  cardano_set_allocators(fail_right_away_malloc, realloc, free);
-
-  cardano_error_t error = cardano_uplc_frame_new_await_fun_term(arena, nullptr, term, inner, &frame);
-
-  cardano_set_allocators(malloc, realloc, free);
-
-  EXPECT_EQ(error, CARDANO_ERROR_MEMORY_ALLOCATION_FAILED);
-  EXPECT_EQ(frame, nullptr);
-
-  cardano_uplc_arena_free(&arena);
-  cardano_uplc_arena_free(&prereq);
-}
-
-TEST(cardano_uplc_frame_new_await_fun_value, setsKindValueAndChainsContext)
-{
-  // Arrange
-  cardano_uplc_arena_t*       arena = new_arena();
-  const cardano_uplc_value_t* arg   = new_unit_value(arena);
-  cardano_uplc_frame_t*       inner = nullptr;
-  cardano_uplc_frame_t*       frame = nullptr;
-
-  EXPECT_EQ(cardano_uplc_frame_new_no_frame(arena, &inner), CARDANO_SUCCESS);
-
-  // Act
-  cardano_error_t error = cardano_uplc_frame_new_await_fun_value(arena, arg, inner, &frame);
-
-  // Assert
-  EXPECT_EQ(error, CARDANO_SUCCESS);
-  EXPECT_EQ(frame->kind, CARDANO_UPLC_FRAME_AWAIT_FUN_VALUE);
-  EXPECT_EQ(frame->as.await_fun_value.value, arg);
-  EXPECT_EQ(frame->as.await_fun_value.ctx, inner);
-
-  // Cleanup
-  cardano_uplc_arena_free(&arena);
-}
-
-TEST(cardano_uplc_frame_new_await_fun_value, failsOnNullArgs)
-{
-  cardano_uplc_arena_t*       arena = new_arena();
-  const cardano_uplc_value_t* arg   = new_unit_value(arena);
-  cardano_uplc_frame_t*       inner = nullptr;
-  cardano_uplc_frame_t*       frame = nullptr;
-
-  EXPECT_EQ(cardano_uplc_frame_new_no_frame(arena, &inner), CARDANO_SUCCESS);
-
-  EXPECT_EQ(cardano_uplc_frame_new_await_fun_value(nullptr, arg, inner, &frame), CARDANO_ERROR_POINTER_IS_NULL);
-  EXPECT_EQ(cardano_uplc_frame_new_await_fun_value(arena, nullptr, inner, &frame), CARDANO_ERROR_POINTER_IS_NULL);
-  EXPECT_EQ(cardano_uplc_frame_new_await_fun_value(arena, arg, nullptr, &frame), CARDANO_ERROR_POINTER_IS_NULL);
-  EXPECT_EQ(cardano_uplc_frame_new_await_fun_value(arena, arg, inner, nullptr), CARDANO_ERROR_POINTER_IS_NULL);
-
-  cardano_uplc_arena_free(&arena);
-}
-
-TEST(cardano_uplc_frame_new_await_fun_value, failsOnArenaAllocationFailure)
-{
-  cardano_uplc_arena_t*       prereq = new_arena();
-  cardano_uplc_arena_t*       arena  = new_arena();
-  const cardano_uplc_value_t* arg    = new_unit_value(prereq);
-  cardano_uplc_frame_t*       inner  = nullptr;
-  cardano_uplc_frame_t*       frame  = nullptr;
-
-  EXPECT_EQ(cardano_uplc_frame_new_no_frame(prereq, &inner), CARDANO_SUCCESS);
-
-  reset_allocators_run_count();
-  cardano_set_allocators(fail_right_away_malloc, realloc, free);
-
-  cardano_error_t error = cardano_uplc_frame_new_await_fun_value(arena, arg, inner, &frame);
-
-  cardano_set_allocators(malloc, realloc, free);
-
-  EXPECT_EQ(error, CARDANO_ERROR_MEMORY_ALLOCATION_FAILED);
-  EXPECT_EQ(frame, nullptr);
-
-  cardano_uplc_arena_free(&arena);
-  cardano_uplc_arena_free(&prereq);
-}
-
-TEST(cardano_uplc_frame_new_force, setsKindAndChainsContext)
-{
-  // Arrange
-  cardano_uplc_arena_t* arena = new_arena();
-  cardano_uplc_frame_t* inner = nullptr;
-  cardano_uplc_frame_t* frame = nullptr;
-
-  EXPECT_EQ(cardano_uplc_frame_new_no_frame(arena, &inner), CARDANO_SUCCESS);
-
-  // Act
-  cardano_error_t error = cardano_uplc_frame_new_force(arena, inner, &frame);
-
-  // Assert
-  EXPECT_EQ(error, CARDANO_SUCCESS);
-  EXPECT_EQ(frame->kind, CARDANO_UPLC_FRAME_FORCE);
-  EXPECT_EQ(frame->as.force.ctx, inner);
-
-  // Cleanup
-  cardano_uplc_arena_free(&arena);
-}
-
-TEST(cardano_uplc_frame_new_force, failsOnNullArgs)
-{
-  cardano_uplc_arena_t* arena = new_arena();
-  cardano_uplc_frame_t* inner = nullptr;
-  cardano_uplc_frame_t* frame = nullptr;
-
-  EXPECT_EQ(cardano_uplc_frame_new_no_frame(arena, &inner), CARDANO_SUCCESS);
-
-  EXPECT_EQ(cardano_uplc_frame_new_force(nullptr, inner, &frame), CARDANO_ERROR_POINTER_IS_NULL);
-  EXPECT_EQ(cardano_uplc_frame_new_force(arena, nullptr, &frame), CARDANO_ERROR_POINTER_IS_NULL);
-  EXPECT_EQ(cardano_uplc_frame_new_force(arena, inner, nullptr), CARDANO_ERROR_POINTER_IS_NULL);
-
-  cardano_uplc_arena_free(&arena);
-}
-
-TEST(cardano_uplc_frame_new_force, failsOnArenaAllocationFailure)
-{
-  cardano_uplc_arena_t* prereq = new_arena();
-  cardano_uplc_arena_t* arena  = new_arena();
-  cardano_uplc_frame_t* inner  = nullptr;
-  cardano_uplc_frame_t* frame  = nullptr;
-
-  EXPECT_EQ(cardano_uplc_frame_new_no_frame(prereq, &inner), CARDANO_SUCCESS);
-
-  reset_allocators_run_count();
-  cardano_set_allocators(fail_right_away_malloc, realloc, free);
-
-  cardano_error_t error = cardano_uplc_frame_new_force(arena, inner, &frame);
-
-  cardano_set_allocators(malloc, realloc, free);
-
-  EXPECT_EQ(error, CARDANO_ERROR_MEMORY_ALLOCATION_FAILED);
-  EXPECT_EQ(frame, nullptr);
-
-  cardano_uplc_arena_free(&arena);
-  cardano_uplc_arena_free(&prereq);
-}
-
-TEST(cardano_uplc_frame_new_constr, setsAllFieldsAndChainsContext)
-{
-  // Arrange
-  cardano_uplc_arena_t*       arena   = new_arena();
-  const cardano_uplc_term_t*  pending = new_error_term(arena);
-  const cardano_uplc_value_t* done    = new_unit_value(arena);
-  const cardano_uplc_value_t* held    = new_unit_value(arena);
-  const cardano_uplc_env_t*   env     = nullptr;
-  cardano_uplc_frame_t*       inner   = nullptr;
-  cardano_uplc_frame_t*       frame   = nullptr;
-  const cardano_uplc_term_t*  fields[1];
-  const cardano_uplc_value_t* resolved[1];
-
-  fields[0]   = pending;
-  resolved[0] = done;
-
-  EXPECT_EQ(cardano_uplc_env_extend(arena, nullptr, held, &env), CARDANO_SUCCESS);
-  EXPECT_EQ(cardano_uplc_frame_new_no_frame(arena, &inner), CARDANO_SUCCESS);
-
-  // Act
-  cardano_error_t error = cardano_uplc_frame_new_constr(arena, env, 3U, fields, 1U, resolved, 1U, inner, &frame);
-
-  // Assert
-  EXPECT_EQ(error, CARDANO_SUCCESS);
-  EXPECT_EQ(frame->kind, CARDANO_UPLC_FRAME_CONSTR);
-  EXPECT_EQ(frame->as.constr.env, env);
-  EXPECT_EQ(frame->as.constr.tag, 3U);
-  EXPECT_EQ(frame->as.constr.field_count, 1U);
-  EXPECT_EQ(frame->as.constr.fields[0], pending);
-  EXPECT_EQ(frame->as.constr.resolved_count, 1U);
-  EXPECT_EQ(frame->as.constr.resolved[0], done);
-  EXPECT_EQ(frame->as.constr.ctx, inner);
-
-  // Cleanup
-  cardano_uplc_arena_free(&arena);
-}
-
-TEST(cardano_uplc_frame_new_constr, acceptsEmptyFieldAndResolvedArrays)
-{
-  cardano_uplc_arena_t* arena = new_arena();
-  cardano_uplc_frame_t* inner = nullptr;
-  cardano_uplc_frame_t* frame = nullptr;
-
-  EXPECT_EQ(cardano_uplc_frame_new_no_frame(arena, &inner), CARDANO_SUCCESS);
-
-  EXPECT_EQ(
-    cardano_uplc_frame_new_constr(arena, nullptr, 0U, nullptr, 0U, nullptr, 0U, inner, &frame),
-    CARDANO_SUCCESS);
-  EXPECT_EQ(frame->as.constr.field_count, 0U);
-  EXPECT_EQ(frame->as.constr.resolved_count, 0U);
-
-  cardano_uplc_arena_free(&arena);
-}
-
-TEST(cardano_uplc_frame_new_constr, failsOnNullArgs)
-{
-  cardano_uplc_arena_t* arena = new_arena();
-  cardano_uplc_frame_t* inner = nullptr;
-  cardano_uplc_frame_t* frame = nullptr;
-
-  EXPECT_EQ(cardano_uplc_frame_new_no_frame(arena, &inner), CARDANO_SUCCESS);
-
-  EXPECT_EQ(
-    cardano_uplc_frame_new_constr(nullptr, nullptr, 0U, nullptr, 0U, nullptr, 0U, inner, &frame),
-    CARDANO_ERROR_POINTER_IS_NULL);
-  EXPECT_EQ(
-    cardano_uplc_frame_new_constr(arena, nullptr, 0U, nullptr, 0U, nullptr, 0U, nullptr, &frame),
-    CARDANO_ERROR_POINTER_IS_NULL);
-  EXPECT_EQ(
-    cardano_uplc_frame_new_constr(arena, nullptr, 0U, nullptr, 0U, nullptr, 0U, inner, nullptr),
-    CARDANO_ERROR_POINTER_IS_NULL);
-
-  cardano_uplc_arena_free(&arena);
-}
-
-TEST(cardano_uplc_frame_new_constr, failsWhenCountWithoutArray)
-{
-  cardano_uplc_arena_t* arena = new_arena();
-  cardano_uplc_frame_t* inner = nullptr;
-  cardano_uplc_frame_t* frame = nullptr;
-
-  EXPECT_EQ(cardano_uplc_frame_new_no_frame(arena, &inner), CARDANO_SUCCESS);
-
-  EXPECT_EQ(
-    cardano_uplc_frame_new_constr(arena, nullptr, 0U, nullptr, 1U, nullptr, 0U, inner, &frame),
-    CARDANO_ERROR_INVALID_ARGUMENT);
-  EXPECT_EQ(
-    cardano_uplc_frame_new_constr(arena, nullptr, 0U, nullptr, 0U, nullptr, 1U, inner, &frame),
-    CARDANO_ERROR_INVALID_ARGUMENT);
-
-  cardano_uplc_arena_free(&arena);
-}
-
-TEST(cardano_uplc_frame_new_constr, failsOnArenaAllocationFailure)
-{
-  cardano_uplc_arena_t* prereq = new_arena();
-  cardano_uplc_arena_t* arena  = new_arena();
-  cardano_uplc_frame_t* inner  = nullptr;
-  cardano_uplc_frame_t* frame  = nullptr;
-
-  EXPECT_EQ(cardano_uplc_frame_new_no_frame(prereq, &inner), CARDANO_SUCCESS);
-
-  reset_allocators_run_count();
-  cardano_set_allocators(fail_right_away_malloc, realloc, free);
-
-  cardano_error_t error = cardano_uplc_frame_new_constr(arena, nullptr, 0U, nullptr, 0U, nullptr, 0U, inner, &frame);
-
-  cardano_set_allocators(malloc, realloc, free);
-
-  EXPECT_EQ(error, CARDANO_ERROR_MEMORY_ALLOCATION_FAILED);
-  EXPECT_EQ(frame, nullptr);
-
-  cardano_uplc_arena_free(&arena);
-  cardano_uplc_arena_free(&prereq);
-}
-
-TEST(cardano_uplc_frame_new_cases, setsKindEnvBranchesAndChainsContext)
-{
-  // Arrange
-  cardano_uplc_arena_t*       arena = new_arena();
-  const cardano_uplc_term_t*  b0    = new_error_term(arena);
-  const cardano_uplc_value_t* held  = new_unit_value(arena);
-  const cardano_uplc_env_t*   env   = nullptr;
-  cardano_uplc_frame_t*       inner = nullptr;
-  cardano_uplc_frame_t*       frame = nullptr;
-  const cardano_uplc_term_t*  branches[1];
-
-  branches[0] = b0;
-
-  EXPECT_EQ(cardano_uplc_env_extend(arena, nullptr, held, &env), CARDANO_SUCCESS);
-  EXPECT_EQ(cardano_uplc_frame_new_no_frame(arena, &inner), CARDANO_SUCCESS);
-
-  // Act
-  cardano_error_t error = cardano_uplc_frame_new_cases(arena, env, branches, 1U, inner, &frame);
-
-  // Assert
-  EXPECT_EQ(error, CARDANO_SUCCESS);
-  EXPECT_EQ(frame->kind, CARDANO_UPLC_FRAME_CASES);
-  EXPECT_EQ(frame->as.cases.env, env);
-  EXPECT_EQ(frame->as.cases.branch_count, 1U);
-  EXPECT_EQ(frame->as.cases.branches[0], b0);
-  EXPECT_EQ(frame->as.cases.ctx, inner);
-
-  // Cleanup
-  cardano_uplc_arena_free(&arena);
-}
-
-TEST(cardano_uplc_frame_new_cases, acceptsNoBranches)
-{
-  cardano_uplc_arena_t* arena = new_arena();
-  cardano_uplc_frame_t* inner = nullptr;
-  cardano_uplc_frame_t* frame = nullptr;
-
-  EXPECT_EQ(cardano_uplc_frame_new_no_frame(arena, &inner), CARDANO_SUCCESS);
-
-  EXPECT_EQ(cardano_uplc_frame_new_cases(arena, nullptr, nullptr, 0U, inner, &frame), CARDANO_SUCCESS);
-  EXPECT_EQ(frame->as.cases.branch_count, 0U);
-  EXPECT_EQ(frame->as.cases.branches, nullptr);
-
-  cardano_uplc_arena_free(&arena);
-}
-
-TEST(cardano_uplc_frame_new_cases, failsOnNullArgs)
-{
-  cardano_uplc_arena_t* arena = new_arena();
-  cardano_uplc_frame_t* inner = nullptr;
-  cardano_uplc_frame_t* frame = nullptr;
-
-  EXPECT_EQ(cardano_uplc_frame_new_no_frame(arena, &inner), CARDANO_SUCCESS);
-
-  EXPECT_EQ(cardano_uplc_frame_new_cases(nullptr, nullptr, nullptr, 0U, inner, &frame), CARDANO_ERROR_POINTER_IS_NULL);
-  EXPECT_EQ(cardano_uplc_frame_new_cases(arena, nullptr, nullptr, 0U, nullptr, &frame), CARDANO_ERROR_POINTER_IS_NULL);
-  EXPECT_EQ(cardano_uplc_frame_new_cases(arena, nullptr, nullptr, 0U, inner, nullptr), CARDANO_ERROR_POINTER_IS_NULL);
-
-  cardano_uplc_arena_free(&arena);
-}
-
-TEST(cardano_uplc_frame_new_cases, failsWhenBranchCountWithoutArray)
-{
-  cardano_uplc_arena_t* arena = new_arena();
-  cardano_uplc_frame_t* inner = nullptr;
-  cardano_uplc_frame_t* frame = nullptr;
-
-  EXPECT_EQ(cardano_uplc_frame_new_no_frame(arena, &inner), CARDANO_SUCCESS);
-
-  EXPECT_EQ(
-    cardano_uplc_frame_new_cases(arena, nullptr, nullptr, 1U, inner, &frame),
-    CARDANO_ERROR_INVALID_ARGUMENT);
-
-  cardano_uplc_arena_free(&arena);
-}
-
-TEST(cardano_uplc_frame_new_cases, failsOnArenaAllocationFailure)
-{
-  cardano_uplc_arena_t* prereq = new_arena();
-  cardano_uplc_arena_t* arena  = new_arena();
-  cardano_uplc_frame_t* inner  = nullptr;
-  cardano_uplc_frame_t* frame  = nullptr;
-
-  EXPECT_EQ(cardano_uplc_frame_new_no_frame(prereq, &inner), CARDANO_SUCCESS);
-
-  reset_allocators_run_count();
-  cardano_set_allocators(fail_right_away_malloc, realloc, free);
-
-  cardano_error_t error = cardano_uplc_frame_new_cases(arena, nullptr, nullptr, 0U, inner, &frame);
-
-  cardano_set_allocators(malloc, realloc, free);
-
-  EXPECT_EQ(error, CARDANO_ERROR_MEMORY_ALLOCATION_FAILED);
-  EXPECT_EQ(frame, nullptr);
-
-  cardano_uplc_arena_free(&arena);
-  cardano_uplc_arena_free(&prereq);
-}
 
 /* UNIT TESTS - EVALUATE ****************************************************/
 
@@ -2923,4 +2409,214 @@ TEST(cardano_uplc_evaluate, failsCleanlyWhenAnInteriorAllocationFails)
   }
 
   cardano_uplc_arena_free(&prereq);
+}
+
+/* UNIT TESTS - EVERY TERM KIND **********************************************/
+
+/**
+ * \brief A term that uses every term kind but error and returns 42.
+ *
+ * It applies functions to values, variables and applications, forces delays and
+ * builtins, and cases on constrs with and without fields.
+ */
+static const char* const EVERY_TERM_KIND =
+  "[(lam add (case (constr 1 [[add (con integer 1)] (con integer 2)] (force (delay (con integer 39)))) (error) "
+  "(lam a (lam b (case (constr 0) [[add a] [(lam c c) b]]))))) (builtin addInteger)]";
+
+/**
+ * \brief Like \ref EVERY_TERM_KIND, with forced builtins; also returns 42.
+ */
+static const char* const FORCED_BUILTINS =
+  "[[[(force (builtin ifThenElse)) (con bool True)] [(force (force (builtin fstPair))) (con (pair integer bool) (42, True))]] "
+  "(con integer 0)]";
+
+/**
+ * \brief Parses \p term as a Plutus Core 1.1.0 program, and encodes and decodes it.
+ *
+ * Scripts come from the decoder, which keeps small integers out of bigints; the
+ * parser does not.
+ */
+static const cardano_uplc_program_t*
+decode_term(cardano_uplc_arena_t* arena, const std::string& term)
+{
+  const std::string             source  = "(program 1.1.0 " + term + ")";
+  const cardano_uplc_program_t* parsed  = nullptr;
+  const cardano_uplc_program_t* program = nullptr;
+  size_t                        offset  = 0U;
+  cardano_buffer_t*             buffer  = nullptr;
+  cardano_uplc_flat_reader_t    reader;
+
+  EXPECT_EQ(cardano_uplc_parse_program(arena, source.c_str(), source.size(), &parsed, &offset), CARDANO_SUCCESS);
+  EXPECT_EQ(cardano_uplc_int_flat_encode_program(parsed, &buffer), CARDANO_SUCCESS);
+
+  // The decoded program may point into the bytes, so they go to the arena.
+  const size_t size  = cardano_buffer_get_size(buffer);
+  byte_t*      bytes = static_cast<byte_t*>(cardano_uplc_arena_alloc(arena, size, 1U));
+
+  std::memcpy(bytes, cardano_buffer_get_data(buffer), size);
+  cardano_buffer_unref(&buffer);
+
+  EXPECT_EQ(cardano_uplc_flat_reader_init(&reader, bytes, size), CARDANO_SUCCESS);
+  EXPECT_EQ(cardano_uplc_flat_decode_program(arena, &reader, &program), CARDANO_SUCCESS);
+
+  return program;
+}
+
+/**
+ * \brief Expects a successful evaluation to the integer \p expected.
+ */
+static void
+expect_integer(const cardano_uplc_eval_result_t& result, const int64_t expected)
+{
+  ASSERT_EQ(result.status, CARDANO_UPLC_EVAL_SUCCESS);
+  ASSERT_NE(result.result, nullptr);
+  ASSERT_EQ(result.result->kind, CARDANO_UPLC_TERM_CONSTANT);
+  EXPECT_EQ(int_const_i64(result.result->as.constant), expected);
+}
+
+TEST(cardano_uplc_evaluate, keepsEveryFrameWhenTheStackGrows)
+{
+  // Every level waits on the stack for its argument, and adds a different amount.
+  for (const int depth: { 1, 126, 127, 128, 129, 255, 256, 257, 1000 })
+  {
+    cardano_uplc_arena_t* arena    = new_arena();
+    std::string           term     = "(con integer 0)";
+    int64_t               expected = 0;
+
+    for (int i = 1; i <= depth; ++i)
+    {
+      term     = "[[(builtin subtractInteger) (con integer " + std::to_string(i) + ")] " + term + "]";
+      expected = i - expected;
+    }
+
+    SCOPED_TRACE(depth);
+    expect_integer(evaluate_within_transaction_limits(arena, term), expected);
+
+    cardano_uplc_arena_free(&arena);
+  }
+}
+
+TEST(cardano_uplc_evaluate, growsTheStackForACaseWithManyFields)
+{
+  // The fields are pushed at once, and need more room than doubling the stack gives.
+  for (const int count: { 1, 127, 128, 129, 600 })
+  {
+    cardano_uplc_arena_t* arena  = new_arena();
+    std::string           fields = "";
+    std::string           open   = "";
+    std::string           close  = "";
+
+    for (int i = 0; i < count; ++i)
+    {
+      fields += " (con integer " + std::to_string(1000 + i) + ")";
+      open   += "(lam x" + std::to_string(i) + " ";
+      close  += ")";
+    }
+
+    const std::string body = "[[(builtin subtractInteger) [[(builtin multiplyInteger) x0] (con integer 10000)]] x" + std::to_string(count - 1) + "]";
+
+    SCOPED_TRACE(count);
+    expect_integer(
+      evaluate_within_transaction_limits(arena, "(case (constr 0" + fields + ") " + open + body + close + ")"),
+      10000000 - (1000 + count - 1));
+
+    cardano_uplc_arena_free(&arena);
+  }
+}
+
+TEST(cardano_uplc_evaluate, stopsAtWhicheverStepSpendsTheBudget)
+{
+  // Steps are charged 200 at a time. Padding moves the charge over every step of the term.
+  const cardano_uplc_budget_t enough = { 10000000000LL, 10000000000LL };
+  const cardano_uplc_budget_t little = { 1500000LL, 10000000000LL };
+
+  for (const std::string term: { std::string(EVERY_TERM_KIND), std::string(FORCED_BUILTINS) })
+  {
+    for (int padding = 50; padding <= 100; ++padding)
+    {
+      for (const bool shifted: { false, true })
+      {
+        cardano_uplc_arena_t* arena  = new_arena();
+        std::string           padded = shifted ? "[(lam unused " + term + ") (con unit ())]" : term;
+
+        for (int i = 0; i < padding; ++i)
+        {
+          padded = "(force (delay " + padded + "))";
+        }
+
+        const cardano_uplc_program_t* program = decode_term(arena, padded);
+        cardano_uplc_eval_result_t    result  = {};
+
+        SCOPED_TRACE(padding);
+        EXPECT_EQ(cardano_uplc_evaluate(arena, program, CARDANO_UPLC_MACHINE_VERSION_V3, enough, &result), CARDANO_SUCCESS);
+        expect_integer(result, 42);
+
+        EXPECT_EQ(cardano_uplc_evaluate(arena, program, CARDANO_UPLC_MACHINE_VERSION_V3, little, &result), CARDANO_SUCCESS);
+        EXPECT_EQ(result.status, CARDANO_UPLC_EVAL_OUT_OF_BUDGET);
+        EXPECT_GT(result.spent.cpu, little.cpu);
+
+        cardano_uplc_arena_free(&arena);
+      }
+    }
+  }
+}
+
+TEST(cardano_uplc_evaluate, failsCleanlyAtEveryAllocation)
+{
+  // Surrounded by enough waiting applications, each kind of frame is the one that needs a larger stack.
+  const cardano_uplc_budget_t budget = { 10000000000LL, 10000000000LL };
+
+  for (const std::string term: { std::string(EVERY_TERM_KIND), std::string(FORCED_BUILTINS) })
+  {
+    for (int waiting = 120; waiting <= 128; ++waiting)
+    {
+      cardano_uplc_arena_t* prereq = new_arena();
+      std::string           nested = term;
+
+      for (int i = 0; i < waiting; ++i)
+      {
+        nested = "[(lam x x) " + nested + "]";
+      }
+
+      const cardano_uplc_program_t* program   = decode_term(prereq, nested);
+      bool                          succeeded = false;
+      int                           failures  = 0;
+
+      for (int nth = 1; (nth <= 1000) && !succeeded; ++nth)
+      {
+        cardano_uplc_arena_t*      arena  = nullptr;
+        cardano_uplc_eval_result_t result = {};
+
+        EXPECT_EQ(cardano_uplc_arena_new(8U, &arena), CARDANO_SUCCESS);
+
+        reset_allocators_run_count();
+        set_malloc_limit(nth);
+        cardano_set_allocators(fail_malloc_at_limit, realloc, free);
+
+        const cardano_error_t error = cardano_uplc_evaluate(arena, program, CARDANO_UPLC_MACHINE_VERSION_V3, budget, &result);
+
+        cardano_set_allocators(malloc, realloc, free);
+        reset_limited_malloc();
+
+        if (error == CARDANO_SUCCESS)
+        {
+          expect_integer(result, 42);
+          succeeded = true;
+        }
+        else
+        {
+          EXPECT_EQ(error, CARDANO_ERROR_MEMORY_ALLOCATION_FAILED);
+          ++failures;
+        }
+
+        cardano_uplc_arena_free(&arena);
+      }
+
+      SCOPED_TRACE(waiting);
+      EXPECT_TRUE(succeeded);
+      EXPECT_GT(failures, 0);
+
+      cardano_uplc_arena_free(&prereq);
+    }
+  }
 }

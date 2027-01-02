@@ -22,6 +22,7 @@
 /* INCLUDES ******************************************************************/
 
 #include "uplc_arena.h"
+#include "uplc_arena_inline.h"
 
 #include "../../allocators.h"
 
@@ -74,45 +75,6 @@ static const size_t ARENA_MAX_ALIGN = sizeof(long double) > sizeof(void*) ? size
 #define CARDANO_UPLC_ARENA_NOINLINE
 #endif
 
-/* STRUCTURES ****************************************************************/
-
-/**
- * \brief One backing block: a header followed by its payload.
- */
-typedef struct cardano_uplc_arena_block_t
-{
-    struct cardano_uplc_arena_block_t* next;
-    size_t                             capacity;
-    size_t                             offset;
-    byte_t*                            payload;
-} cardano_uplc_arena_block_t;
-
-/**
- * \brief One entry on the on-free unref list.
- */
-typedef struct cardano_uplc_arena_unref_node_t
-{
-    struct cardano_uplc_arena_unref_node_t* next;
-    void*                                   object;
-    cardano_uplc_arena_unref_t              unref;
-} cardano_uplc_arena_unref_node_t;
-
-/**
- * \brief Region allocator state.
- *
- * \c blocks heads the live list and only its first block is bumped; \c spares
- * holds the blocks parked by \ref cardano_uplc_arena_reset for reuse.
- */
-struct cardano_uplc_arena_t
-{
-    cardano_uplc_arena_block_t*      blocks;
-    cardano_uplc_arena_block_t*      spares;
-    cardano_uplc_arena_unref_node_t* unrefs;
-    size_t                           block_size;
-    size_t                           bytes_used;
-    size_t                           byte_ceiling;
-};
-
 /* STATIC FUNCTIONS **********************************************************/
 
 /**
@@ -159,6 +121,45 @@ compute_aligned_offset(const byte_t* base, const size_t offset, const size_t ali
 }
 
 /**
+ * \brief Recomputes the end of the bump region of the current block.
+ *
+ * The region ends at the end of the block or where the byte ceiling is reached,
+ * whichever comes first, so the allocation fast path makes a single comparison.
+ *
+ * \param[in,out] arena The arena. Must have a current block or no blocks at all.
+ */
+static void
+update_limit(cardano_uplc_arena_t* arena)
+{
+  const cardano_uplc_arena_block_t* block = arena->blocks;
+
+  if (block != NULL)
+  {
+    const size_t allowance = arena->byte_ceiling - arena->retired_bytes;
+
+    // cppcheck-suppress misra-c2012-18.4; Reason: pointer arithmetic over a contiguous arena buffer
+    arena->limit = block->payload + ((allowance < block->capacity) ? allowance : block->capacity);
+  }
+}
+
+/**
+ * \brief Makes a block the current one and points the bump region at it.
+ *
+ * \param[in,out] arena The arena.
+ * \param[in] block The block to open. Must not be on any list.
+ */
+static void
+open_block(cardano_uplc_arena_t* arena, cardano_uplc_arena_block_t* block)
+{
+  arena->retired_bytes = cardano_uplc_arena_bytes_used(arena);
+  block->next          = arena->blocks;
+  arena->blocks        = block;
+  arena->cursor        = block->payload;
+
+  update_limit(arena);
+}
+
+/**
  * \brief Charges \p amount against the byte ceiling.
  *
  * \param[in] arena The arena whose running total is updated.
@@ -170,12 +171,13 @@ compute_aligned_offset(const byte_t* base, const size_t offset, const size_t ali
 static bool
 charge_bytes(cardano_uplc_arena_t* arena, const size_t amount)
 {
-  if (amount > (arena->byte_ceiling - arena->bytes_used))
+  if (amount > (arena->byte_ceiling - cardano_uplc_arena_bytes_used(arena)))
   {
     return false;
   }
 
-  arena->bytes_used += amount;
+  arena->retired_bytes += amount;
+  update_limit(arena);
 
   return true;
 }
@@ -200,10 +202,8 @@ grow_arena(cardano_uplc_arena_t* arena, const size_t min_capacity)
 
     if (spare->capacity >= min_capacity)
     {
-      *spare_link   = spare->next;
-      spare->offset = 0U;
-      spare->next   = arena->blocks;
-      arena->blocks = spare;
+      *spare_link = spare->next;
+      open_block(arena, spare);
 
       return spare;
     }
@@ -231,11 +231,9 @@ grow_arena(cardano_uplc_arena_t* arena, const size_t min_capacity)
   }
 
   block->capacity = capacity;
-  block->offset   = 0U;
   // cppcheck-suppress misra-c2012-18.4; Reason: pointer arithmetic over a contiguous arena buffer
   block->payload = (byte_t*)block + sizeof(cardano_uplc_arena_block_t);
-  block->next    = arena->blocks;
-  arena->blocks  = block;
+  open_block(arena, block);
 
   return block;
 }
@@ -263,40 +261,41 @@ cardano_uplc_int_arena_new_with_ceiling(const size_t block_size, const size_t by
     return CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
   }
 
-  result->blocks       = NULL;
-  result->spares       = NULL;
-  result->unrefs       = NULL;
-  result->bytes_used   = 0U;
-  result->block_size   = (block_size == 0U) ? ARENA_DEFAULT_BLOCK_SIZE : block_size;
-  result->byte_ceiling = byte_ceiling;
+  result->blocks        = NULL;
+  result->spares        = NULL;
+  result->unrefs        = NULL;
+  result->cursor        = NULL;
+  result->limit         = NULL;
+  result->retired_bytes = 0U;
+  result->block_size    = (block_size == 0U) ? ARENA_DEFAULT_BLOCK_SIZE : block_size;
+  result->byte_ceiling  = byte_ceiling;
 
   *arena = result;
 
   return CARDANO_SUCCESS;
 }
 
-/**
- * \brief Refill path behind \ref cardano_uplc_arena_alloc.
- *
- * Serves the requests the head-block bump cannot: an empty arena, a full head
- * block, or an oversized request. Kept out of line (and marked so) so the
- * public entry point stays a handful of instructions that link-time
- * optimization can inline into the interpreter hot loops.
- *
- * \param[in] arena The arena to allocate from. Must not be NULL.
- * \param[in] size The number of bytes to allocate.
- * \param[in] effective_align The alignment to honor; a power of two.
- *
- * \return The allocation, or \c NULL when the ceiling or the backing allocator
- *         refuses it.
- */
-static CARDANO_UPLC_ARENA_NOINLINE void*
-alloc_refill(cardano_uplc_arena_t* arena, const size_t size, const size_t effective_align)
+CARDANO_UPLC_ARENA_NOINLINE void*
+cardano_uplc_int_arena_alloc_slow(cardano_uplc_arena_t* arena, const size_t size, const size_t effective_align)
 {
-  cardano_uplc_arena_block_t* block          = NULL;
-  size_t                      aligned_offset = 0U;
-  size_t                      end            = 0U;
-  size_t                      provisional    = 0U;
+  const cardano_uplc_arena_block_t* current        = arena->blocks;
+  size_t                            aligned_offset = 0U;
+  size_t                            provisional    = 0U;
+
+  if (current != NULL)
+  {
+    // cppcheck-suppress misra-c2012-18.4; Reason: pointer arithmetic over a contiguous arena buffer
+    const ptrdiff_t distance = arena->cursor - current->payload;
+    const size_t    offset   = (size_t)distance;
+
+    compute_aligned_offset(current->payload, offset, effective_align, &aligned_offset);
+
+    if ((aligned_offset <= current->capacity) && (size <= (current->capacity - aligned_offset)))
+    {
+      /* The block has room, so the byte ceiling is what cut the region short. */
+      return NULL;
+    }
+  }
 
   if (size > (SIZE_MAX - (effective_align - 1U)))
   {
@@ -305,76 +304,38 @@ alloc_refill(cardano_uplc_arena_t* arena, const size_t size, const size_t effect
 
   provisional = size + (effective_align - 1U);
 
-  if (!charge_bytes(arena, provisional))
+  if (provisional > (arena->byte_ceiling - cardano_uplc_arena_bytes_used(arena)))
   {
     return NULL;
   }
 
-  block = grow_arena(arena, provisional);
-
-  if (block == NULL)
+  if (grow_arena(arena, provisional) == NULL)
   {
-    arena->bytes_used -= provisional;
-
     return NULL;
   }
 
-  compute_aligned_offset(block->payload, block->offset, effective_align, &aligned_offset);
-  end = aligned_offset + size;
-
-  arena->bytes_used -= (provisional - end);
-
-  block->offset = end;
+  compute_aligned_offset(arena->cursor, 0U, effective_align, &aligned_offset);
 
   // cppcheck-suppress misra-c2012-18.4; Reason: pointer arithmetic over a contiguous arena buffer
-  return block->payload + aligned_offset;
+  byte_t* result = arena->cursor + aligned_offset;
+
+  // cppcheck-suppress misra-c2012-18.4; Reason: pointer arithmetic over a contiguous arena buffer
+  arena->cursor = result + size;
+
+  return result;
 }
 
 void*
 cardano_uplc_arena_alloc(cardano_uplc_arena_t* arena, const size_t size, const size_t align)
 {
-  const size_t                effective_align = (align == 0U) ? ARENA_MAX_ALIGN : align;
-  cardano_uplc_arena_block_t* block           = NULL;
+  const size_t effective_align = (align == 0U) ? ARENA_MAX_ALIGN : align;
 
-  if (arena == NULL)
+  if ((arena == NULL) || !is_power_of_two(effective_align))
   {
     return NULL;
   }
 
-  if ((align != 0U) && !is_power_of_two(align))
-  {
-    return NULL;
-  }
-
-  block = arena->blocks;
-
-  if (block != NULL)
-  {
-    const uintptr_t mask = (uintptr_t)effective_align - 1U;
-    // cppcheck-suppress misra-c2012-11.4; Reason: integer-pointer conversion for arena alignment bookkeeping
-    const uintptr_t address = (uintptr_t)block->payload + (uintptr_t)block->offset;
-
-    // cppcheck-suppress misra-c2012-11.4; Reason: integer-pointer conversion for arena alignment bookkeeping
-    const size_t aligned_offset = (size_t)(((address + mask) & ~mask) - (uintptr_t)block->payload);
-
-    if ((aligned_offset <= block->capacity) && (size <= (block->capacity - aligned_offset)))
-    {
-      const size_t charge = (aligned_offset - block->offset) + size;
-
-      if (charge <= (arena->byte_ceiling - arena->bytes_used))
-      {
-        arena->bytes_used += charge;
-        block->offset     = aligned_offset + size;
-
-        // cppcheck-suppress misra-c2012-18.4; Reason: pointer arithmetic over a contiguous arena buffer
-        return block->payload + aligned_offset;
-      }
-
-      return NULL;
-    }
-  }
-
-  return alloc_refill(arena, size, effective_align);
+  return cardano_uplc_int_arena_bump(arena, size, effective_align);
 }
 
 cardano_error_t
@@ -415,7 +376,15 @@ cardano_uplc_arena_bytes_used(const cardano_uplc_arena_t* arena)
     return 0U;
   }
 
-  return arena->bytes_used;
+  if (arena->blocks == NULL)
+  {
+    return arena->retired_bytes;
+  }
+
+  // cppcheck-suppress misra-c2012-18.4; Reason: pointer arithmetic over a contiguous arena buffer
+  const ptrdiff_t used = arena->cursor - arena->blocks->payload;
+
+  return arena->retired_bytes + (size_t)used;
 }
 
 void
@@ -493,13 +462,14 @@ cardano_uplc_arena_reset(cardano_uplc_arena_t* arena)
   {
     cardano_uplc_arena_block_t* next = block->next;
 
-    block->offset = 0U;
     block->next   = arena->spares;
     arena->spares = block;
 
     block = next;
   }
 
-  arena->blocks     = NULL;
-  arena->bytes_used = 0U;
+  arena->blocks        = NULL;
+  arena->retired_bytes = 0U;
+  arena->cursor        = NULL;
+  arena->limit         = NULL;
 }

@@ -24,6 +24,7 @@
 #include "uplc_data.h"
 
 #include "../../allocators.h"
+#include "../arena/uplc_arena_inline.h"
 #include "../ast/uplc_int.h"
 #include "../cost/uplc_cost_sat.h"
 
@@ -208,26 +209,25 @@ walk_push(
 }
 
 /**
- * \brief Allocates and zero-initializes a bare data node from the arena.
+ * \brief Allocates a bare data node from the arena.
  *
  * Sets the memoized ex-mem and node-count fields to the uncomputed sentinel and
- * leaves the union arm to the caller.
+ * leaves the kind and the union arm to the caller.
  *
  * \param[in] arena The arena to allocate from.
+ * \param[in] extra The number of bytes to reserve right after the node.
  *
  * \return The new node, or NULL when the arena cannot serve it.
  */
 static cardano_uplc_data_t*
-alloc_node(cardano_uplc_arena_t* arena)
+alloc_node(cardano_uplc_arena_t* arena, const size_t extra)
 {
-  cardano_uplc_data_t* node = (cardano_uplc_data_t*)cardano_uplc_arena_alloc(arena, sizeof(cardano_uplc_data_t), 0U);
+  cardano_uplc_data_t* node = (cardano_uplc_data_t*)cardano_uplc_int_arena_node(arena, sizeof(cardano_uplc_data_t) + extra);
 
   if (node == NULL)
   {
     return NULL;
   }
-
-  (void)memset(node, 0, sizeof(cardano_uplc_data_t));
 
   node->ex_mem     = CARDANO_UPLC_DATA_UNCOMPUTED;
   node->node_count = CARDANO_UPLC_DATA_UNCOMPUTED;
@@ -2604,7 +2604,7 @@ cardano_uplc_data_new_constr(
     return CARDANO_ERROR_INVALID_ARGUMENT;
   }
 
-  node = alloc_node(arena);
+  node = alloc_node(arena, 0U);
 
   if (node == NULL)
   {
@@ -2641,7 +2641,7 @@ cardano_uplc_data_new_map(
     return CARDANO_ERROR_INVALID_ARGUMENT;
   }
 
-  node = alloc_node(arena);
+  node = alloc_node(arena, 0U);
 
   if (node == NULL)
   {
@@ -2677,7 +2677,7 @@ cardano_uplc_data_new_list(
     return CARDANO_ERROR_INVALID_ARGUMENT;
   }
 
-  node = alloc_node(arena);
+  node = alloc_node(arena, 0U);
 
   if (node == NULL)
   {
@@ -2706,7 +2706,7 @@ cardano_uplc_data_new_integer_small(
     return CARDANO_ERROR_POINTER_IS_NULL;
   }
 
-  node = alloc_node(arena);
+  node = alloc_node(arena, 0U);
 
   if (node == NULL)
   {
@@ -2742,7 +2742,7 @@ cardano_uplc_data_new_integer(
     return cardano_uplc_data_new_integer_small(arena, inline_, out);
   }
 
-  node = alloc_node(arena);
+  node = alloc_node(arena, 0U);
 
   if (node == NULL)
   {
@@ -2788,7 +2788,12 @@ cardano_uplc_data_new_bytes(
     return CARDANO_ERROR_INVALID_ARGUMENT;
   }
 
-  node = alloc_node(arena);
+  if (size > (SIZE_MAX - sizeof(cardano_uplc_data_t)))
+  {
+    return CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
+  }
+
+  node = alloc_node(arena, size);
 
   if (node == NULL)
   {
@@ -2797,12 +2802,8 @@ cardano_uplc_data_new_bytes(
 
   if (size > 0U)
   {
-    copy = (byte_t*)cardano_uplc_arena_alloc(arena, size, 1U);
-
-    if (copy == NULL)
-    {
-      return CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
-    }
+    /* The bytes follow their node. */
+    copy = (byte_t*)((void*)&node[1]);
 
     cardano_safe_memcpy(copy, size, bytes, size);
   }

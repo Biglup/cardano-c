@@ -53,7 +53,7 @@
  * The number of value arguments each builtin saturates on before its body runs.
  */
 // cppcheck-suppress misra-c2012-8.9; Reason: file-scope constant data grouped with the module
-static const uint8_t BUILTIN_ARITY[CARDANO_UPLC_BUILTIN_COUNT] = {
+const uint8_t CARDANO_UPLC_INT_BUILTIN_ARITY[CARDANO_UPLC_BUILTIN_COUNT] = {
   [CARDANO_UPLC_BUILTIN_ADD_INTEGER]                        = 2U,
   [CARDANO_UPLC_BUILTIN_SUBTRACT_INTEGER]                   = 2U,
   [CARDANO_UPLC_BUILTIN_MULTIPLY_INTEGER]                   = 2U,
@@ -171,7 +171,7 @@ static const uint8_t BUILTIN_ARITY[CARDANO_UPLC_BUILTIN_COUNT] = {
  * value/coin and multi-scalar-mul builtins are monomorphic and take none.
  */
 // cppcheck-suppress misra-c2012-8.9; Reason: file-scope constant data grouped with the module
-static const uint8_t BUILTIN_FORCE_COUNT[CARDANO_UPLC_BUILTIN_COUNT] = {
+const uint8_t CARDANO_UPLC_INT_BUILTIN_FORCE_COUNT[CARDANO_UPLC_BUILTIN_COUNT] = {
   [CARDANO_UPLC_BUILTIN_ADD_INTEGER]                        = 0U,
   [CARDANO_UPLC_BUILTIN_SUBTRACT_INTEGER]                   = 0U,
   [CARDANO_UPLC_BUILTIN_MULTIPLY_INTEGER]                   = 0U,
@@ -366,7 +366,7 @@ cardano_uplc_builtin_arity(const cardano_uplc_builtin_t builtin, size_t* arity)
     return CARDANO_ERROR_INVALID_ARGUMENT;
   }
 
-  *arity = (size_t)BUILTIN_ARITY[(size_t)builtin];
+  *arity = (size_t)CARDANO_UPLC_INT_BUILTIN_ARITY[(size_t)builtin];
 
   return CARDANO_SUCCESS;
 }
@@ -384,7 +384,7 @@ cardano_uplc_builtin_force_count(const cardano_uplc_builtin_t builtin, size_t* f
     return CARDANO_ERROR_INVALID_ARGUMENT;
   }
 
-  *force_count = (size_t)BUILTIN_FORCE_COUNT[(size_t)builtin];
+  *force_count = (size_t)CARDANO_UPLC_INT_BUILTIN_FORCE_COUNT[(size_t)builtin];
 
   return CARDANO_SUCCESS;
 }

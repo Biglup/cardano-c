@@ -36,7 +36,7 @@ extern "C" {
 /**
  * \brief Measurement outcome of one benchmark script.
  *
- * Times are in nanoseconds over full decode + evaluate iterations. A script
+ * Times are in nanoseconds per iteration. A script
  * that fails to decode or evaluate reports zero iterations and all-zero
  * statistics, which the benchmark suite treats as a failure.
  */
@@ -52,17 +52,27 @@ typedef struct cardano_bench_result_t
 } cardano_bench_result_t;
 
 /**
+ * \brief Sets the time budget of the measured phase per script.
+ *
+ * \param[in] milliseconds The budget; the default is 5000.
+ */
+void
+cardano_bench_set_time_budget_ms(uint64_t milliseconds);
+
+/**
  * \brief Benchmarks one .flat script: repeated flat-decode + CEK evaluation.
  *
  * Follows the cardano-plutus-vm-benchmark custom-harness protocol: 5 warmup
  * iterations, then measured iterations until at least 50 have run and 5
- * seconds have elapsed, capped at 10000. Every iteration decodes and
- * evaluates the script under Plutus V3 semantics with an unlimited budget;
- * the arena is reset (blocks retained) between iterations so steady-state
- * allocation stays a pure pointer bump.
+ * seconds have elapsed, capped at 10000. Every iteration evaluates the script
+ * under Plutus V3 semantics with an unlimited budget and resets the arena
+ * (blocks retained) within the timed region. Every iteration must spend the
+ * budget of an untimed reference run, otherwise the script is failed.
  *
  * \param[in] dir The directory holding the script.
  * \param[in] file_name The .flat file name within \p dir.
+ * \param[in] eval_only Non-zero to decode before the timer of each iteration
+ *            starts and time the evaluation alone; zero to time decode and evaluate.
  * \param[out] out The measurement outcome; the script name is \p file_name
  *             with the .flat suffix stripped.
  *
@@ -71,7 +81,7 @@ typedef struct cardano_bench_result_t
  *         out-of-memory condition.
  */
 int
-cardano_bench_run_file(const char* dir, const char* file_name, cardano_bench_result_t* out);
+cardano_bench_run_file(const char* dir, const char* file_name, int eval_only, cardano_bench_result_t* out);
 
 /**
  * \brief Evaluates one .flat script once and prints a verification CSV row.
