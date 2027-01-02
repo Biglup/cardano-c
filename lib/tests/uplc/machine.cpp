@@ -26,12 +26,16 @@
 #include "../../src/uplc/cost/uplc_builtin_costs.h"
 #include "../../src/uplc/cost/uplc_machine_costs.h"
 #include "../../src/uplc/machine/uplc_machine.h"
+#include <cardano/buffer.h>
 #include <cardano/common/bigint.h>
 #include <cardano/error.h>
 
 #include "../../src/uplc/arena/uplc_arena.h"
 #include "../../src/uplc/ast/uplc_int.h"
 #include "../../src/uplc/data/uplc_data.h"
+#include "../../src/uplc/flat/flat_decode.h"
+#include "../../src/uplc/flat/flat_encode.h"
+#include "../../src/uplc/flat/flat_reader.h"
 #include "../../src/uplc/machine/uplc_env.h"
 #include "../../src/uplc/machine/uplc_frame.h"
 #include "../../src/uplc/machine/uplc_value.h"
@@ -2405,4 +2409,214 @@ TEST(cardano_uplc_evaluate, failsCleanlyWhenAnInteriorAllocationFails)
   }
 
   cardano_uplc_arena_free(&prereq);
+}
+
+/* UNIT TESTS - EVERY TERM KIND **********************************************/
+
+/**
+ * \brief A term that uses every term kind but error and returns 42.
+ *
+ * It applies functions to values, variables and applications, forces delays and
+ * builtins, and cases on constrs with and without fields.
+ */
+static const char* const EVERY_TERM_KIND =
+  "[(lam add (case (constr 1 [[add (con integer 1)] (con integer 2)] (force (delay (con integer 39)))) (error) "
+  "(lam a (lam b (case (constr 0) [[add a] [(lam c c) b]]))))) (builtin addInteger)]";
+
+/**
+ * \brief Like \ref EVERY_TERM_KIND, with forced builtins; also returns 42.
+ */
+static const char* const FORCED_BUILTINS =
+  "[[[(force (builtin ifThenElse)) (con bool True)] [(force (force (builtin fstPair))) (con (pair integer bool) (42, True))]] "
+  "(con integer 0)]";
+
+/**
+ * \brief Parses \p term as a Plutus Core 1.1.0 program, and encodes and decodes it.
+ *
+ * Scripts come from the decoder, which keeps small integers out of bigints; the
+ * parser does not.
+ */
+static const cardano_uplc_program_t*
+decode_term(cardano_uplc_arena_t* arena, const std::string& term)
+{
+  const std::string             source  = "(program 1.1.0 " + term + ")";
+  const cardano_uplc_program_t* parsed  = nullptr;
+  const cardano_uplc_program_t* program = nullptr;
+  size_t                        offset  = 0U;
+  cardano_buffer_t*             buffer  = nullptr;
+  cardano_uplc_flat_reader_t    reader;
+
+  EXPECT_EQ(cardano_uplc_parse_program(arena, source.c_str(), source.size(), &parsed, &offset), CARDANO_SUCCESS);
+  EXPECT_EQ(cardano_uplc_int_flat_encode_program(parsed, &buffer), CARDANO_SUCCESS);
+
+  // The decoded program may point into the bytes, so they go to the arena.
+  const size_t size  = cardano_buffer_get_size(buffer);
+  byte_t*      bytes = static_cast<byte_t*>(cardano_uplc_arena_alloc(arena, size, 1U));
+
+  std::memcpy(bytes, cardano_buffer_get_data(buffer), size);
+  cardano_buffer_unref(&buffer);
+
+  EXPECT_EQ(cardano_uplc_flat_reader_init(&reader, bytes, size), CARDANO_SUCCESS);
+  EXPECT_EQ(cardano_uplc_flat_decode_program(arena, &reader, &program), CARDANO_SUCCESS);
+
+  return program;
+}
+
+/**
+ * \brief Expects a successful evaluation to the integer \p expected.
+ */
+static void
+expect_integer(const cardano_uplc_eval_result_t& result, const int64_t expected)
+{
+  ASSERT_EQ(result.status, CARDANO_UPLC_EVAL_SUCCESS);
+  ASSERT_NE(result.result, nullptr);
+  ASSERT_EQ(result.result->kind, CARDANO_UPLC_TERM_CONSTANT);
+  EXPECT_EQ(int_const_i64(result.result->as.constant), expected);
+}
+
+TEST(cardano_uplc_evaluate, keepsEveryFrameWhenTheStackGrows)
+{
+  // Every level waits on the stack for its argument, and adds a different amount.
+  for (const int depth: { 1, 126, 127, 128, 129, 255, 256, 257, 1000 })
+  {
+    cardano_uplc_arena_t* arena    = new_arena();
+    std::string           term     = "(con integer 0)";
+    int64_t               expected = 0;
+
+    for (int i = 1; i <= depth; ++i)
+    {
+      term     = "[[(builtin subtractInteger) (con integer " + std::to_string(i) + ")] " + term + "]";
+      expected = i - expected;
+    }
+
+    SCOPED_TRACE(depth);
+    expect_integer(evaluate_within_transaction_limits(arena, term), expected);
+
+    cardano_uplc_arena_free(&arena);
+  }
+}
+
+TEST(cardano_uplc_evaluate, growsTheStackForACaseWithManyFields)
+{
+  // The fields are pushed at once, and need more room than doubling the stack gives.
+  for (const int count: { 1, 127, 128, 129, 600 })
+  {
+    cardano_uplc_arena_t* arena  = new_arena();
+    std::string           fields = "";
+    std::string           open   = "";
+    std::string           close  = "";
+
+    for (int i = 0; i < count; ++i)
+    {
+      fields += " (con integer " + std::to_string(1000 + i) + ")";
+      open   += "(lam x" + std::to_string(i) + " ";
+      close  += ")";
+    }
+
+    const std::string body = "[[(builtin subtractInteger) [[(builtin multiplyInteger) x0] (con integer 10000)]] x" + std::to_string(count - 1) + "]";
+
+    SCOPED_TRACE(count);
+    expect_integer(
+      evaluate_within_transaction_limits(arena, "(case (constr 0" + fields + ") " + open + body + close + ")"),
+      10000000 - (1000 + count - 1));
+
+    cardano_uplc_arena_free(&arena);
+  }
+}
+
+TEST(cardano_uplc_evaluate, stopsAtWhicheverStepSpendsTheBudget)
+{
+  // Steps are charged 200 at a time. Padding moves the charge over every step of the term.
+  const cardano_uplc_budget_t enough = { 10000000000LL, 10000000000LL };
+  const cardano_uplc_budget_t little = { 1500000LL, 10000000000LL };
+
+  for (const std::string term: { std::string(EVERY_TERM_KIND), std::string(FORCED_BUILTINS) })
+  {
+    for (int padding = 50; padding <= 100; ++padding)
+    {
+      for (const bool shifted: { false, true })
+      {
+        cardano_uplc_arena_t* arena  = new_arena();
+        std::string           padded = shifted ? "[(lam unused " + term + ") (con unit ())]" : term;
+
+        for (int i = 0; i < padding; ++i)
+        {
+          padded = "(force (delay " + padded + "))";
+        }
+
+        const cardano_uplc_program_t* program = decode_term(arena, padded);
+        cardano_uplc_eval_result_t    result  = {};
+
+        SCOPED_TRACE(padding);
+        EXPECT_EQ(cardano_uplc_evaluate(arena, program, CARDANO_UPLC_MACHINE_VERSION_V3, enough, &result), CARDANO_SUCCESS);
+        expect_integer(result, 42);
+
+        EXPECT_EQ(cardano_uplc_evaluate(arena, program, CARDANO_UPLC_MACHINE_VERSION_V3, little, &result), CARDANO_SUCCESS);
+        EXPECT_EQ(result.status, CARDANO_UPLC_EVAL_OUT_OF_BUDGET);
+        EXPECT_GT(result.spent.cpu, little.cpu);
+
+        cardano_uplc_arena_free(&arena);
+      }
+    }
+  }
+}
+
+TEST(cardano_uplc_evaluate, failsCleanlyAtEveryAllocation)
+{
+  // Surrounded by enough waiting applications, each kind of frame is the one that needs a larger stack.
+  const cardano_uplc_budget_t budget = { 10000000000LL, 10000000000LL };
+
+  for (const std::string term: { std::string(EVERY_TERM_KIND), std::string(FORCED_BUILTINS) })
+  {
+    for (int waiting = 120; waiting <= 128; ++waiting)
+    {
+      cardano_uplc_arena_t* prereq = new_arena();
+      std::string           nested = term;
+
+      for (int i = 0; i < waiting; ++i)
+      {
+        nested = "[(lam x x) " + nested + "]";
+      }
+
+      const cardano_uplc_program_t* program   = decode_term(prereq, nested);
+      bool                          succeeded = false;
+      int                           failures  = 0;
+
+      for (int nth = 1; (nth <= 1000) && !succeeded; ++nth)
+      {
+        cardano_uplc_arena_t*      arena  = nullptr;
+        cardano_uplc_eval_result_t result = {};
+
+        EXPECT_EQ(cardano_uplc_arena_new(8U, &arena), CARDANO_SUCCESS);
+
+        reset_allocators_run_count();
+        set_malloc_limit(nth);
+        cardano_set_allocators(fail_malloc_at_limit, realloc, free);
+
+        const cardano_error_t error = cardano_uplc_evaluate(arena, program, CARDANO_UPLC_MACHINE_VERSION_V3, budget, &result);
+
+        cardano_set_allocators(malloc, realloc, free);
+        reset_limited_malloc();
+
+        if (error == CARDANO_SUCCESS)
+        {
+          expect_integer(result, 42);
+          succeeded = true;
+        }
+        else
+        {
+          EXPECT_EQ(error, CARDANO_ERROR_MEMORY_ALLOCATION_FAILED);
+          ++failures;
+        }
+
+        cardano_uplc_arena_free(&arena);
+      }
+
+      SCOPED_TRACE(waiting);
+      EXPECT_TRUE(succeeded);
+      EXPECT_GT(failures, 0);
+
+      cardano_uplc_arena_free(&prereq);
+    }
+  }
 }
