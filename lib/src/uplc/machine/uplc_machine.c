@@ -21,6 +21,7 @@
 
 /* INCLUDES ******************************************************************/
 
+#include "../../string_safe.h"
 #include "../arena/uplc_arena.h"
 #include "../ast/uplc_int.h"
 #include "../builtins/builtins.h"
@@ -42,7 +43,6 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#include <string.h>
 
 /* CONSTANTS *****************************************************************/
 
@@ -181,7 +181,7 @@ grow_stack(machine_t* machine, const cardano_uplc_frame_t* top, const size_t ext
 
   if (used > (size_t)0)
   {
-    (void)memcpy(stack, machine->stack_base, used * sizeof(cardano_uplc_frame_t));
+    cardano_safe_memcpy(stack, capacity * sizeof(cardano_uplc_frame_t), machine->stack_base, used * sizeof(cardano_uplc_frame_t));
   }
 
   machine->stack_base = stack;
