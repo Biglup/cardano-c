@@ -32,9 +32,80 @@ extern "C" {
 }
 
 #include <cardano/address/address.h>
+#include <cstring>
 #include <gmock/gmock.h>
 
 /* UNIT TESTS ****************************************************************/
+
+TEST(cardano_byron_address_compute_public_key_root, matchesIndependentHashVectors)
+{
+  // Fixed SHA3-256/BLAKE2b-224 digests computed independently with Python hashlib.
+  byte_t public_key[32];
+  byte_t chain_code[32];
+
+  for (size_t i = 0U; i < 32U; ++i)
+  {
+    public_key[i] = (byte_t)i;
+    chain_code[i] = (byte_t)(i + 32U);
+  }
+
+  const byte_t            attributes[] = { 0xa0U };
+  cardano_blake2b_hash_t* root         = NULL;
+
+  EXPECT_EQ(cardano_byron_address_compute_public_key_root(public_key, sizeof(public_key), chain_code, sizeof(chain_code), attributes, sizeof(attributes), &root), CARDANO_SUCCESS);
+  ASSERT_NE(root, nullptr);
+
+  char hex[57] = { 0 };
+  EXPECT_EQ(cardano_blake2b_hash_to_hex(root, hex, sizeof(hex)), CARDANO_SUCCESS);
+  EXPECT_STREQ(hex, "7b6f5f9cdca840850f0b23ea56010941f2553d358318aa4e5fdea218");
+
+  cardano_blake2b_hash_unref(&root);
+
+  EXPECT_EQ(cardano_byron_address_compute_public_key_root(public_key, sizeof(public_key), chain_code, sizeof(chain_code) - 1U, attributes, sizeof(attributes), &root), CARDANO_SUCCESS);
+  ASSERT_NE(root, nullptr);
+  EXPECT_EQ(cardano_blake2b_hash_to_hex(root, hex, sizeof(hex)), CARDANO_SUCCESS);
+  EXPECT_STREQ(hex, "81f87cffc3cede260b4dcf3d33aeaccfb88d9e1739e9a5046d8941c6");
+
+  cardano_blake2b_hash_unref(&root);
+}
+
+TEST(cardano_byron_address_compute_public_key_root, rejectsInvalidArguments)
+{
+  const byte_t            public_key[32] = { 0 };
+  const byte_t            chain_code[32] = { 0 };
+  const byte_t            attributes[]   = { 0xa0U };
+  cardano_blake2b_hash_t* root           = NULL;
+
+  EXPECT_EQ(cardano_byron_address_compute_public_key_root(public_key, sizeof(public_key), chain_code, sizeof(chain_code), attributes, sizeof(attributes), NULL), CARDANO_ERROR_POINTER_IS_NULL);
+  EXPECT_EQ(cardano_byron_address_compute_public_key_root(public_key, 31U, chain_code, sizeof(chain_code), attributes, sizeof(attributes), &root), CARDANO_ERROR_INVALID_ARGUMENT);
+  EXPECT_EQ(root, nullptr);
+  EXPECT_EQ(cardano_byron_address_compute_public_key_root(public_key, sizeof(public_key), chain_code, sizeof(chain_code), attributes, 0U, &root), CARDANO_ERROR_INVALID_ARGUMENT);
+  EXPECT_EQ(root, nullptr);
+}
+
+TEST(cardano_byron_address_get_attributes_cbor, returnsEncodedDaedalusAttributes)
+{
+  cardano_byron_address_t* address = NULL;
+  ASSERT_EQ(cardano_byron_address_from_bytes(Cip19TestVectors::byronTestnetDaedalusBytes, sizeof(Cip19TestVectors::byronTestnetDaedalusBytes), &address), CARDANO_SUCCESS);
+
+  cardano_buffer_t* attributes = NULL;
+  EXPECT_EQ(cardano_byron_address_get_attributes_cbor(address, &attributes), CARDANO_SUCCESS);
+  ASSERT_NE(attributes, nullptr);
+  EXPECT_EQ(cardano_buffer_get_size(attributes), 41U);
+  EXPECT_EQ(memcmp(cardano_buffer_get_data(attributes), &Cip19TestVectors::byronTestnetDaedalusBytes[36], 41U), 0);
+
+  cardano_buffer_unref(&attributes);
+  cardano_byron_address_unref(&address);
+}
+
+TEST(cardano_byron_address_get_attributes_cbor, rejectsNullArguments)
+{
+  cardano_buffer_t* attributes = NULL;
+
+  EXPECT_EQ(cardano_byron_address_get_attributes_cbor(NULL, &attributes), CARDANO_ERROR_POINTER_IS_NULL);
+  EXPECT_EQ(attributes, nullptr);
+  EXPECT_EQ(cardano_byron_address_get_attributes_cbor(NULL, NULL), CARDANO_ERROR_POINTER_IS_NULL);
+}
 
 TEST(cardano_byron_address_from_credentials, returnsErrorWhenRootHashIsNull)
 {

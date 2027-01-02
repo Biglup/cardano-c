@@ -26,6 +26,7 @@
 
 #include <cardano/address/byron_address_attributes.h>
 #include <cardano/address/byron_address_type.h>
+#include <cardano/buffer.h>
 #include <cardano/common/network_id.h>
 #include <cardano/crypto/blake2b_hash.h>
 #include <cardano/error.h>
@@ -51,6 +52,33 @@ extern "C" {
  * \brief Represents a Byron-era address in the Cardano blockchain.
  */
 typedef struct cardano_byron_address_t cardano_byron_address_t;
+
+/**
+ * \brief Computes the public-key Byron root used to match a bootstrap witness.
+ *
+ * Hashes the ledger's fixed CBOR prefix, 32-byte verification key, chain code,
+ * and exact encoded attributes with SHA3-256 followed by BLAKE2b-224. The chain
+ * code is hashed as supplied, including historical non-32-byte values.
+ * The encoded attributes are hashed without CBOR validation.
+ *
+ * \param[in] public_key Ed25519 verification key bytes.
+ * \param[in] public_key_size Must be 32.
+ * \param[in] chain_code Chain-code bytes.
+ * \param[in] chain_code_size Number of chain-code bytes.
+ * \param[in] encoded_attributes Exact CBOR attributes map bytes.
+ * \param[in] attributes_size Number of encoded attribute bytes; must be positive.
+ * \param[out] root Newly owned root on success; null on failure.
+ * \return CARDANO_SUCCESS or an error for null inputs, invalid sizes, or allocation failure.
+ */
+CARDANO_NODISCARD
+CARDANO_EXPORT cardano_error_t cardano_byron_address_compute_public_key_root(
+  const byte_t*            public_key,
+  size_t                   public_key_size,
+  const byte_t*            chain_code,
+  size_t                   chain_code_size,
+  const byte_t*            encoded_attributes,
+  size_t                   attributes_size,
+  cardano_blake2b_hash_t** root);
 
 /**
  * \brief Creates a Byron-era address from given credentials.
@@ -216,6 +244,22 @@ CARDANO_NODISCARD
 CARDANO_EXPORT cardano_error_t cardano_byron_address_get_attributes(
   const cardano_byron_address_t*      address,
   cardano_byron_address_attributes_t* attributes);
+
+/**
+ * \brief Copies the encoded attributes map from a Byron address.
+ *
+ * The result reflects the native address representation. Parsing can normalize
+ * noncanonical input, so callers requiring original bytes must compare the
+ * serialized address before using this result. Release it with cardano_buffer_unref.
+ *
+ * \param[in] address Parsed Byron address.
+ * \param[out] encoded_attributes Newly owned CBOR bytes on success; null on failure.
+ * \return CARDANO_SUCCESS or an error for null inputs, malformed bytes, or allocation failure.
+ */
+CARDANO_NODISCARD
+CARDANO_EXPORT cardano_error_t cardano_byron_address_get_attributes_cbor(
+  const cardano_byron_address_t* address,
+  cardano_buffer_t**             encoded_attributes);
 
 /**
  * \brief Retrieves the type of a Byron-era address.

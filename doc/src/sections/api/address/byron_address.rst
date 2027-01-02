@@ -5,6 +5,10 @@ Byron Address
 
 ------------
 
+.. doxygenfunction:: cardano_byron_address_compute_public_key_root
+
+------------
+
 .. doxygenfunction:: cardano_byron_address_from_credentials
 
 ------------
@@ -18,6 +22,10 @@ Byron Address
 ------------
 
 .. doxygenfunction:: cardano_byron_address_get_attributes
+
+------------
+
+.. doxygenfunction:: cardano_byron_address_get_attributes_cbor
 
 ------------
 
