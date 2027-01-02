@@ -1,6 +1,8 @@
 Unreleased
 ---------------------
 
+- Compute public-key Byron address roots from bootstrap witness material and expose the native encoded address attributes for root matching.
+
 V2.0.0-rc.9
 ---------------------
 

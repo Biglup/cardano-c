@@ -23,8 +23,12 @@
 
 #include <cardano/address/address.h>
 #include <cardano/address/byron_address.h>
+#include <cardano/cbor/cbor_reader.h>
+#include <cardano/crypto/blake2b_hash_size.h>
 #include <cardano/encoding/base58.h>
 #include <cardano/error.h>
+
+#include <sha3.h>
 
 #include "../allocators.h"
 #include "../string_safe.h"
@@ -35,6 +39,47 @@
 #include <string.h>
 
 /* DEFINITIONS ****************************************************************/
+
+cardano_error_t
+cardano_byron_address_compute_public_key_root(
+  const byte_t*            public_key,
+  const size_t             public_key_size,
+  const byte_t*            chain_code,
+  const size_t             chain_code_size,
+  const byte_t*            encoded_attributes,
+  const size_t             attributes_size,
+  cardano_blake2b_hash_t** root)
+{
+  if (root == NULL)
+  {
+    return CARDANO_ERROR_POINTER_IS_NULL;
+  }
+
+  *root = NULL;
+
+  if ((public_key == NULL) || (chain_code == NULL) || (encoded_attributes == NULL))
+  {
+    return CARDANO_ERROR_POINTER_IS_NULL;
+  }
+
+  if ((public_key_size != 32U) || (attributes_size == 0U))
+  {
+    return CARDANO_ERROR_INVALID_ARGUMENT;
+  }
+
+  const byte_t prefix[] = { 0x83U, 0x00U, 0x82U, 0x00U, 0x58U, 0x40U };
+  byte_t       digest[32];
+  sha3_ctx_t   context;
+
+  (void)sha3_init(&context, 32);
+  (void)sha3_update(&context, prefix, sizeof(prefix));
+  (void)sha3_update(&context, public_key, public_key_size);
+  (void)sha3_update(&context, chain_code, chain_code_size);
+  (void)sha3_update(&context, encoded_attributes, attributes_size);
+  (void)sha3_final_pad(digest, &context, 0x06U);
+
+  return cardano_blake2b_compute_hash(digest, sizeof(digest), CARDANO_BLAKE2B_HASH_SIZE_224, root);
+}
 
 cardano_error_t
 cardano_byron_address_from_credentials(
@@ -179,6 +224,90 @@ cardano_byron_address_get_attributes(
   *attributes = addr->byron_content->attributes;
 
   return CARDANO_SUCCESS;
+}
+
+cardano_error_t
+cardano_byron_address_get_attributes_cbor(
+  const cardano_byron_address_t* address,
+  cardano_buffer_t**             encoded_attributes)
+{
+  if (encoded_attributes == NULL)
+  {
+    return CARDANO_ERROR_POINTER_IS_NULL;
+  }
+
+  *encoded_attributes = NULL;
+
+  if (address == NULL)
+  {
+    return CARDANO_ERROR_POINTER_IS_NULL;
+  }
+
+  const byte_t*          address_data = cardano_byron_address_get_bytes(address);
+  const size_t           address_size = cardano_byron_address_get_bytes_size(address);
+  cardano_cbor_reader_t* reader       = cardano_cbor_reader_new(address_data, address_size);
+
+  if (reader == NULL)
+  {
+    return CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
+  }
+
+  int64_t            array_size = 0;
+  cardano_cbor_tag_t tag        = CARDANO_ENCODED_CBOR_DATA_ITEM;
+  cardano_buffer_t*  payload    = NULL;
+  cardano_error_t    result     = cardano_cbor_reader_read_start_array(reader, &array_size);
+
+  if (result == CARDANO_SUCCESS)
+  {
+    result = cardano_cbor_reader_read_tag(reader, &tag);
+  }
+
+  if ((result == CARDANO_SUCCESS) && (tag != CARDANO_ENCODED_CBOR_DATA_ITEM))
+  {
+    result = CARDANO_ERROR_INVALID_CBOR_VALUE;
+  }
+
+  if (result == CARDANO_SUCCESS)
+  {
+    result = cardano_cbor_reader_read_bytestring(reader, &payload);
+  }
+
+  cardano_cbor_reader_unref(&reader);
+
+  if (result != CARDANO_SUCCESS)
+  {
+    cardano_buffer_unref(&payload);
+    return result;
+  }
+
+  reader = cardano_cbor_reader_new(cardano_buffer_get_data(payload), cardano_buffer_get_size(payload));
+  cardano_buffer_unref(&payload);
+
+  if (reader == NULL)
+  {
+    return CARDANO_ERROR_MEMORY_ALLOCATION_FAILED;
+  }
+
+  result = cardano_cbor_reader_read_start_array(reader, &array_size);
+
+  if (result == CARDANO_SUCCESS)
+  {
+    result = cardano_cbor_reader_skip_value(reader);
+  }
+
+  if (result == CARDANO_SUCCESS)
+  {
+    result = cardano_cbor_reader_read_encoded_value(reader, encoded_attributes);
+  }
+
+  cardano_cbor_reader_unref(&reader);
+
+  if (result != CARDANO_SUCCESS)
+  {
+    cardano_buffer_unref(encoded_attributes);
+  }
+
+  return result;
 }
 
 cardano_error_t
